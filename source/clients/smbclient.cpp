@@ -216,8 +216,8 @@ int SmbClient::Get(const std::string &outputfile, const std::string &ppath, uint
 		return 0;
 	}
 
-	FILE* out = FS::Create(outputfile);
-	if (out == NULL)
+	int out = FS::Create(outputfile);
+	if (out < 0)
 	{
 		snprintf(response, sizeof(response), "%s", lang_strings[STR_FAILED]);
 		smb2_close(smb2, in);
@@ -447,8 +447,8 @@ int SmbClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 	}
 	SetTotalBytes((uint64_t) transfer_total);
 
-	FILE* in = FS::OpenRead(inputfile);
-	if (in == NULL)
+	int in = FS::OpenRead(inputfile);
+	if (in < 0)
 	{
 		snprintf(response, sizeof(response), "%s", lang_strings[STR_FAILED]);
 		return 0;

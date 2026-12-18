@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdio.h>
 #include "unistd.h"
+#include <fcntl.h>
 #include <time.h>
 #include <string>
 
@@ -32,9 +33,9 @@ SplitFile::~SplitFile()
     {
         if (this->file_blocks[i] != nullptr && this->file_blocks[i]->status != BLOCK_STATUS_DELETED)
         {
-            if (this->file_blocks[i]->fd != nullptr)
+            if (this->file_blocks[i]->fd != -1)
             {
-                fclose(this->file_blocks[i]->fd);
+                close(this->file_blocks[i]->fd);
             }
             remove(this->file_blocks[i]->block_file.c_str());
             delete this->file_blocks[i];
@@ -46,7 +47,7 @@ SplitFile::~SplitFile()
 int SplitFile::Open()
 {
     this->block_in_progress = NewBlock();
-    return (block_in_progress->fd == nullptr);
+    return (block_in_progress->fd == -1);
 }
 
 ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
@@ -54,10 +55,10 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
     int first_block_num, block_num;
     size_t block_offset;
     size_t remaining;
-    size_t bytes_read;
+    ssize_t bytes_read;
     ssize_t total_bytes_read;
     FileBlock *block;
-    FILE *fd;
+    int fd;
     char *p;
 
     // A cancelled install has no reader left to serve; report EOF so the
@@ -102,34 +103,34 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
     while (remaining > 0 && !eof)
     {
         fd = block->fd;
-        if (fd == nullptr)
+        if (fd == -1)
         {
-            fd = fopen(block->block_file.c_str(), "rb");
+            fd = open(block->block_file.c_str(), O_RDONLY);
             block->fd = fd;
         }
 
-        fseek(fd, block_offset, SEEK_SET);
-        bytes_read = fread(p, 1, remaining, fd);
+        lseek(fd, (off_t)block_offset, SEEK_SET);
+        bytes_read = read(fd, p, remaining);
 
-        if (bytes_read == remaining)
+        if (bytes_read == (ssize_t)remaining)
         {
             p += bytes_read;
             total_bytes_read += bytes_read;
         }
+        else if (bytes_read < 0)
+        {
+            return -1;
+        }
         else
         {
-            if (feof(fd))
+            // A short read on a regular file means the block hit EOF
+            p += bytes_read;
+            total_bytes_read += bytes_read;
+            if (block->is_last)
             {
-                p += bytes_read;
-                total_bytes_read += bytes_read;
-                if (block->is_last)
-                {
-                    eof = true;
-                    continue;
-                }
+                eof = true;
+                continue;
             }
-            else
-                return -1;
         }
 
         remaining -= bytes_read;
@@ -162,10 +163,10 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
     {
         if (this->file_blocks[j] != nullptr && this->file_blocks[j]->status == BLOCK_STATUS_CREATED)
         {
-            if (this->file_blocks[j]->fd != nullptr)
+            if (this->file_blocks[j]->fd != -1)
             {
-                fclose(this->file_blocks[j]->fd);
-                this->file_blocks[j]->fd = nullptr;
+                close(this->file_blocks[j]->fd);
+                this->file_blocks[j]->fd = -1;
             }
             this->file_blocks[j]->status = BLOCK_STATUS_DELETED;
             remove(this->file_blocks[j]->block_file.c_str());
@@ -314,7 +315,8 @@ ssize_t SplitFile::Write(char *buf, size_t buf_size)
         block_space_remaining = this->block_size - block_in_progress->size;
         bytes_to_write = MIN(remaining_to_write, block_space_remaining);
 
-        bytes_written = fwrite(p, 1, bytes_to_write, block_in_progress->fd);
+        ssize_t written = write(block_in_progress->fd, p, bytes_to_write);
+        bytes_written = written > 0 ? (size_t)written : 0;
         block_in_progress->size += bytes_written;
         total_bytes_written += bytes_written;
         remaining_to_write -= bytes_written;
@@ -329,9 +331,8 @@ ssize_t SplitFile::Write(char *buf, size_t buf_size)
 
         if (block_space_remaining == 0)
         {
-            fflush(block_in_progress->fd);
-            fclose(block_in_progress->fd);
-            block_in_progress->fd = nullptr;
+            close(block_in_progress->fd);
+            block_in_progress->fd = -1;
             block_in_progress->status = BLOCK_STATUS_CREATED;
             this->file_blocks.push_back(block_in_progress);
 
@@ -354,11 +355,10 @@ int SplitFile::Close()
 
         this->complete = true;
 
-        if (block_in_progress->fd != nullptr)
+        if (block_in_progress->fd != -1)
         {
-            fflush(block_in_progress->fd);
-            fclose(block_in_progress->fd);
-            block_in_progress->fd = nullptr;
+            close(block_in_progress->fd);
+            block_in_progress->fd = -1;
         }
         block_in_progress->status = BLOCK_STATUS_CREATED;
         block_in_progress->is_last = true;
@@ -413,7 +413,7 @@ FileBlock *SplitFile::NewBlock()
     block->is_last = false;
     block->size = 0;
     block->block_file = this->path + "." + std::to_string(this->file_blocks.size());
-    block->fd = fopen(block->block_file.c_str(), "wb");
+    block->fd = open(block->block_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
 
     return block;
 }

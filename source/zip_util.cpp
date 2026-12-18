@@ -77,8 +77,8 @@ namespace ZipUtil
             return res;
 
         // Open file to add
-        FILE *fd = FS::OpenRead(path);
-        if (fd == NULL)
+        int fd = FS::OpenRead(path);
+        if (fd < 0)
         {
             zipCloseFileInZip(zf);
             return 0;

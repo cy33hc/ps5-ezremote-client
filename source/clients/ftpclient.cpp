@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
@@ -805,7 +806,7 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 {
 	int l, c;
 	char *dbuf;
-	FILE *local = NULL;
+	int local = -1;
 	ftphandle *nData;
 
 	if (localfile.length() != 0)
@@ -839,28 +840,43 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 		if (mode == FtpClient::image)
 			ac[1] = 'b';
 
-		local = fopen(localfile.c_str(), ac);
-		if (local == NULL)
+		int flags = 0;
+		switch (ac[0])
+		{
+		case 'w':
+			flags = O_WRONLY | O_CREAT | O_TRUNC;
+			break;
+		case 'a':
+			flags = O_WRONLY | O_CREAT | O_APPEND;
+			break;
+		default:
+			flags = O_RDONLY;
+			break;
+		}
+
+		local = open(localfile.c_str(), flags, 0666);
+		if (local == -1)
 		{
 			strncpy(nControl->response, strerror(errno), sizeof(nControl->response));
 			return 0;
 		}
 		if (type == FtpClient::filewriteappend)
-			fseek(local, mp_ftphandle->offset, SEEK_SET);
+			lseek(local, (off_t)mp_ftphandle->offset, SEEK_SET);
 	}
-	if (local == NULL)
-		local = ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend)) ? stdin : stdout;
+	if (local == -1)
+		// no local file: read from stdin, write to stdout
+		local = ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend)) ? 0 : 1;
 	if (!FtpAccess(path, type, mode, nControl, &nData))
 	{
 		if (localfile.length() != 0)
-			fclose(local);
+			close(local);
 		return 0;
 	}
 
 	dbuf = static_cast<char *>(malloc(FTP_CLIENT_BUFSIZ));
 	if ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend))
 	{
-		while ((l = fread(dbuf, 1, FTP_CLIENT_BUFSIZ, local)) > 0)
+		while ((l = read(local, dbuf, FTP_CLIENT_BUFSIZ)) > 0)
 		{
 			// Cancel closes the data connection instead of finishing the file.
 			if (Activities::Stopped())
@@ -877,16 +893,15 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 		{
 			if (Activities::Stopped())
 				break;
-			if (fwrite(dbuf, 1, l, local) <= 0)
+			if (write(local, dbuf, l) <= 0)
 			{
 				break;
 			}
 		}
 	}
 	free(dbuf);
-	fflush(local);
 	if (localfile.length() != 0)
-		fclose(local);
+		close(local);
 	return FtpClose(nData);
 }
 

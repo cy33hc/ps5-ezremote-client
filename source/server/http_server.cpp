@@ -3,6 +3,8 @@
 #include <atomic>
 #include <mutex>
 #include <shared_mutex>
+#include <fcntl.h>
+#include <unistd.h>
 #include <json-c/json.h>
 #include "json_object_ref.h"
 #include "http/httplib.h"
@@ -756,8 +758,8 @@ namespace HttpServer
 
         Activities::ItemCurrent(src);
         UpdateTransfer(job->id, *loaded, job->total, CopyItemName(src));
-        FILE *out = FS::Create(dest);
-        if (out == nullptr)
+        int out = FS::Create(dest);
+        if (out < 0)
         {
             *failed += src + ",";
             return false;
@@ -1004,7 +1006,7 @@ namespace HttpServer
 
         svr->Get("/index.html", [&](const Request &req, Response &res)
                  {
-            FILE *in = FS::OpenRead("/data/homebrew/ezremote-client/assets/index.html");
+            int in = FS::OpenRead("/data/homebrew/ezremote-client/assets/index.html");
             size_t size = FS::GetSize("/data/homebrew/ezremote-client/assets/index.html");
             res.set_content_provider(
                 size, "text/html",
@@ -1023,7 +1025,7 @@ namespace HttpServer
 
         svr->Get("/favicon.ico", [&](const Request &req, Response &res)
                  {
-            FILE *in = FS::OpenRead("/data/homebrew/ezremote-client/assets/favicon.ico");
+            int in = FS::OpenRead("/data/homebrew/ezremote-client/assets/favicon.ico");
             size_t size = FS::GetSize("/data/homebrew/ezremote-client/assets/favicon.ico");
             res.set_content_provider(
                 size, "image/vnd.microsoft.icon",
@@ -1938,13 +1940,17 @@ namespace HttpServer
         svr->Get("/version", [&](const Request &req, Response &res)
         {
             std::string version = "unknown";
-            FILE *file = fopen(DATA_PATH "/version.txt", "r");
-            if (file != nullptr)
+            int file = open(DATA_PATH "/version.txt", O_RDONLY);
+            if (file != -1)
             {
                 char buffer[64] = {0};
-                if (fgets(buffer, sizeof(buffer), file) != nullptr)
+                ssize_t bytes_read = read(file, buffer, sizeof(buffer) - 1);
+                if (bytes_read > 0)
+                {
+                    buffer[bytes_read] = 0;
                     version = buffer;
-                fclose(file);
+                }
+                close(file);
 
                 while (!version.empty() && (version[version.size() - 1] == '\n' || version[version.size() - 1] == '\r'))
                     version.erase(version.size() - 1);
@@ -2698,8 +2704,8 @@ namespace HttpServer
             }
 
             std::string temp_path = std::string(temp_folder) + "/remote_newfile";
-            FILE *fp = FS::Create(temp_path);
-            if (fp == nullptr)
+            int fp = FS::Create(temp_path);
+            if (fp < 0)
             {
                 failed(res, 200, "Cannot create a temporary file");
                 return;
@@ -3594,8 +3600,8 @@ namespace HttpServer
                 return;
             }
 
-            FILE *file = FS::Create(path);
-            if (file == nullptr)
+            int file = FS::Create(path);
+            if (file < 0)
             {
                 failed(res, 200, "Cannot create this file");
                 return;
@@ -3758,7 +3764,7 @@ namespace HttpServer
             size_t total_size = 0;
             size_t currentChunkSize = 0;
             size_t chunk_bytes = 0;
-            FILE *out = nullptr;
+            int out = -1;
             std::string new_file;
             bool cancel_upload = false;
             content_reader(
@@ -3768,7 +3774,7 @@ namespace HttpServer
                     if (item.name == "file")
                     {
                         new_file = destination + "/" + item.filename;
-                        if (out != nullptr)
+                        if (out != -1)
                         {
                             FS::Close(out);
                         }
@@ -3809,7 +3815,7 @@ namespace HttpServer
                     }
                     else
                     {
-                        if (out != nullptr)
+                        if (out != -1)
                         {
                             // Drop the rest of the body once the upload's
                             // activity was cancelled; the page stops sending.
@@ -3832,7 +3838,7 @@ namespace HttpServer
                     }
                     return true;
                 });
-            if (out != nullptr)
+            if (out != -1)
             {
                 FS::Close(out);
             }
@@ -3967,7 +3973,7 @@ namespace HttpServer
                 }
 
                 // start stream the zip
-                FILE *in = FS::OpenRead(zip_file);
+                int in = FS::OpenRead(zip_file);
                 uint64_t size = FS::GetSize(zip_file);
                 res.set_header("Content-Disposition", "attachment; filename=\"" + std::string(toFilename) + "\"");
                 res.set_content_provider(
@@ -4005,7 +4011,7 @@ namespace HttpServer
             }
 
             int64_t size = FS::GetSize(path);
-            FILE *in = FS::OpenRead(path);
+            int in = FS::OpenRead(path);
 
             size_t slash_pos = path.find_last_of("/");
             std::string name = path;

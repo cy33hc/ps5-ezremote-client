@@ -2500,7 +2500,7 @@ namespace Actions
             temp_file = new_file + "." + std::to_string(i);
             i++;
         }
-        FILE* f = FS::Create(temp_file);
+        int f = FS::Create(temp_file);
         FS::Close(f);
         RefreshLocalFiles(false);
         sprintf(local_file_to_select, "%s", temp_file.c_str());
@@ -2521,7 +2521,7 @@ namespace Actions
 
         uint64_t tick = Util::GetTick();
         std::string local_tmp = std::string(DATA_PATH) + "/" + std::to_string(tick);
-        FILE *f = FS::Create(local_tmp);
+        int f = FS::Create(local_tmp);
         FS::Close(f);
         remoteclient->Put(local_tmp, temp_file);
         FS::Rm(local_tmp);

@@ -300,8 +300,8 @@ int SFTPClient::Get(const std::string &outputfile, const std::string &path, uint
         return 0;
     }
 
-    FILE *out = FS::Create(outputfile);
-    if (out == NULL)
+    int out = FS::Create(outputfile);
+    if (out < 0)
     {
         sprintf(response, "%s", lang_strings[STR_FAILED]);
         return 0;
@@ -497,8 +497,8 @@ int SFTPClient::Put(const std::string &inputfile, const std::string &path, uint6
             return scp_result;
     }
 
-    FILE *in = FS::OpenRead(inputfile);
-    if (in == NULL)
+    int in = FS::OpenRead(inputfile);
+    if (in < 0)
     {
         sprintf(response, "%s", lang_strings[STR_FAILED]);
         return 0;
@@ -607,8 +607,8 @@ int SFTPClient::PutScp(const std::string &inputfile, const std::string &path, ui
         return -1;
     }
 
-    FILE *in = FS::OpenRead(inputfile);
-    if (in == NULL)
+    int in = FS::OpenRead(inputfile);
+    if (in < 0)
     {
         libssh2_channel_free(channel);
         sprintf(response, "%s", lang_strings[STR_FAILED]);

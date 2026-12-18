@@ -2065,6 +2065,9 @@ namespace HttpServer
                 json_object_object_add(item, "message", json_object_new_string(list[i].message.c_str()));
                 json_object_object_add(item, "done", json_object_new_uint64(list[i].done));
                 json_object_object_add(item, "total", json_object_new_uint64(list[i].total));
+                // Smoothed current throughput in bytes per second; 0 when the
+                // activity is not running or nothing has moved yet.
+                json_object_object_add(item, "speed", json_object_new_uint64(list[i].speed));
                 json_object_object_add(item, "elapsed", json_object_new_uint64(((list[i].finished > 0 ? list[i].finished : now) - list[i].started) / 1000000));
                 json_object_object_add(item, "origin", json_object_new_int(list[i].origin));
                 // False while a phase cannot be interrupted (the install hand-off).

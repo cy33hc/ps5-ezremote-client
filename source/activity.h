@@ -62,6 +62,12 @@ struct Activity
     std::string message;
     uint64_t done;
     uint64_t total;
+    // Smoothed current throughput in bytes per second, kept up to date by
+    // Progress(); 0 while the activity is not running or nothing has moved yet.
+    uint64_t speed;
+    // Speed sampling state owned by Progress(); not part of the public API.
+    uint64_t speed_bytes; // "done" value at the last sample
+    uint64_t speed_tick;  // tick of the last sample, 0 until the first one
     bool cancel;       // requested by the user
     bool cancellable;  // false during a phase that cannot be interrupted
     uint32_t items_done;  // entries finished by the worker, for "3 of 5" text

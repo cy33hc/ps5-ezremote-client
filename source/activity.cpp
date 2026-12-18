@@ -34,6 +34,24 @@ namespace
         }
         return nullptr;
     }
+
+    // Samples the throughput from consecutive Progress() reports. Workers may
+    // reset "done" when they move to the next item or resume from an offset,
+    // so a backwards jump only re-baselines and keeps the last speed. The
+    // smoothed value stops display jitter from single slow or fast chunks.
+    void TrackSpeed(Activity *activity, uint64_t done)
+    {
+        const uint64_t now = Util::GetTick();
+        if (activity->speed_tick != 0 && done >= activity->speed_bytes && now > activity->speed_tick)
+        {
+            const uint64_t dt = now - activity->speed_tick;   // microseconds
+            const uint64_t db = done - activity->speed_bytes; // bytes moved since then
+            const uint64_t instant = db * 1000000 / dt;       // bytes per second
+            activity->speed = activity->speed == 0 ? instant : (activity->speed * 3 + instant) / 4;
+        }
+        activity->speed_bytes = done;
+        activity->speed_tick = now;
+    }
 }
 
 namespace Activities
@@ -54,6 +72,9 @@ namespace Activities
         activity.label = label;
         activity.done = 0;
         activity.total = 0;
+        activity.speed = 0;
+        activity.speed_bytes = 0;
+        activity.speed_tick = 0;
         activity.started = Util::GetTick();
         activity.finished = 0;
         activity.cancel = false;
@@ -86,6 +107,7 @@ namespace Activities
         {
             activity->done = done;
             activity->total = total;
+            TrackSpeed(activity, done);
         }
     }
 
@@ -150,6 +172,7 @@ namespace Activities
             {
                 activity_list[i].done = done;
                 activity_list[i].total = total;
+                TrackSpeed(&activity_list[i], done);
                 return;
             }
         }
@@ -179,6 +202,7 @@ namespace Activities
 
         activity->state = ACTIVITY_FAILED;
         activity->finished = Util::GetTick();
+        activity->speed = 0;
         activity->message.clear();
         if (!error.empty())
             activity->item = error;
@@ -193,6 +217,7 @@ namespace Activities
 
         activity->state = ACTIVITY_PARTIAL;
         activity->finished = Util::GetTick();
+        activity->speed = 0;
         activity->message.clear();
         if (!error.empty())
             activity->item = error;
@@ -207,6 +232,7 @@ namespace Activities
 
         activity->state = state;
         activity->finished = Util::GetTick();
+        activity->speed = 0;
         // The retry/resume notice belongs to the running phase only.
         activity->message.clear();
         if (!error.empty())

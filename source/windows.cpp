@@ -2139,6 +2139,21 @@ namespace Windows
         return running;
     }
 
+    // "45.2 MB/s" style text for the activity dialog; the web UI formats the
+    // same raw bytes-per-second value on its own.
+    static void FormatSpeed(char *out, size_t out_size, uint64_t bytes_per_sec)
+    {
+        static const char *units[] = {"B/s", "KB/s", "MB/s", "GB/s"};
+        double value = (double) bytes_per_sec;
+        int unit = 0;
+        while (value >= 1024.0 && unit < 3)
+        {
+            value /= 1024.0;
+            unit++;
+        }
+        snprintf(out, out_size, unit == 0 ? "%.0f %s" : "%.1f %s", value, units[unit]);
+    }
+
     // Confirmation shown when the user quits while background work is running.
     void ShowQuitWarningDialog()
     {
@@ -2227,7 +2242,7 @@ namespace Windows
                     ImGui::Text("%s", Activities::KindName(item.kind));
 
                     ImGui::NextColumn();
-                    ImGui::SetColumnWidth(-1, 800);
+                    ImGui::SetColumnWidth(-1, 750);
                     ImGui::TextWrapped("%s", item.label.c_str());
                     if (!item.item.empty())
                     {
@@ -2283,8 +2298,18 @@ namespace Windows
                     }
 
                     ImGui::NextColumn();
-                    ImGui::SetColumnWidth(-1, 100);
+                    ImGui::SetColumnWidth(-1, 150);
                     ImGui::Text("%.0fs", ((item.finished > 0 ? item.finished : now) - item.started) / 1000000.0);
+                    if (item.state == ACTIVITY_RUNNING && item.speed > 0)
+                    {
+                        // Live throughput, e.g. "45.2 MB/s"; hidden once the
+                        // activity stops moving bytes.
+                        char speed_str[32];
+                        FormatSpeed(speed_str, sizeof(speed_str), item.speed);
+                        ImGui::SetWindowFontScale(0.75f);
+                        ImGui::TextDisabled("%s", speed_str);
+                        ImGui::SetWindowFontScale(1.0f);
+                    }
                     ImGui::NextColumn();
                     ImGui::Separator();
                 }

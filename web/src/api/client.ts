@@ -456,6 +456,8 @@ export interface Activity {
   message?: string;
   done: number;
   total: number;
+  /** Smoothed current throughput in bytes per second; 0 when not running. */
+  speed: number;
   elapsed: number;
   /** "Native" or "Web" */
   /** ACTIVITY_NATIVE = 0, ACTIVITY_WEB = 1. */

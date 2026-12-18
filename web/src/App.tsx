@@ -17,7 +17,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { cachedLanguage, getLanguage, loadLanguage, observeTranslations, t, tp } from "./i18n";
 import { Toasts } from "./components/Toasts";
 import type { Toast, ToastTone } from "./components/Toasts";
-import { breadcrumbs, formatSize, isArchive, isPackage, joinPath } from "./lib/format";
+import { breadcrumbs, formatSize, formatSpeed, isArchive, isPackage, joinPath } from "./lib/format";
 
 const DEFAULT_PATH = "/data/homebrew/ezremote-client";
 const LAST_PATH_KEY = "ezrc:lastPath";
@@ -2180,6 +2180,9 @@ function ActivitiesDialog({
                   {t(ACTIVITY_STATES[item.state] ?? item.stateName)}
                   {item.state === 3 && item.itemsTotal > 0 ? ` ${item.itemsDone}/${item.itemsTotal}` : ""}
                 </span>
+                {item.state === 0 && item.speed > 0 ? (
+                  <span className="shrink-0 font-mono text-xs text-mist-300">{formatSpeed(item.speed)}</span>
+                ) : null}
                 <span className="shrink-0 font-mono text-xs text-mist-500">{item.elapsed}s</span>
                 {item.state === 0 && item.cancellable ? (
                   item.cancelRequested ? (

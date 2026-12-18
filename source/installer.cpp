@@ -389,6 +389,10 @@ namespace INSTALLER
 			data->split_file->Abort();
 		if (data->remote_client != nullptr)
 			data->remote_client->Cancel();
+		// A /split_inst provider stuck in a source range read has to abort
+		// too, or the drain waits for a stream that can never finish.
+		if (data->range_client != nullptr)
+			data->range_client->Cancel();
 	}
 
 	void *CleanArchivePkgDataThread(void *argp)
@@ -1221,19 +1225,12 @@ namespace INSTALLER
 		}
 		ret = 1;
 	finish:
-		// Unblock first: while cancelled, the installer may still be reading,
-		// and draining cannot finish until it is told to stop.
-		if (Activities::Stopped() || pkg_data->stop_write_thread)
-			CancelSplitInstall(pkg_data);
-		else
-			pkg_data->stop_write_thread = true;
+		CancelSplitInstall(pkg_data);
+		pthread_join(pkg_data->thread, NULL);
 
 		// Drain active /split_inst streams before closing or deleting the
-		// blocks the writer is still filling.
+		// blocks they are reading.
 		RemoveSplitPkgInstallData(hash);
-
-		// The writer must be gone before the file is closed under it.
-		pthread_join(pkg_data->thread, NULL);
 		if (!pkg_data->split_file->IsClosed())
 			pkg_data->split_file->Close();
 		delete (pkg_data->split_file);

@@ -367,17 +367,19 @@ int SplitFile::Close()
     } // lock released here — readers can proceed while we wait
 
     // Wait until file is fully read, if file isn't full read
-    // in 5 mins then go ahead and delete all file chunks
+    // in 5 mins then go ahead and delete all file chunks. An aborted stream
+    // has no reader left to wait for; its blocks are deleted anyway.
     int retries = 10;
     size_t prev_read_offset = 0;
-    while (this->read_offset != this->write_offset && retries > 0)
+    while (this->read_offset != this->write_offset && retries > 0 && !this->aborted)
     {
         if (prev_read_offset == this->read_offset)
             retries--;
         prev_read_offset = this->read_offset;
         sleep(1);
     }
-    sleep(5);
+    if (!this->aborted)
+        sleep(5);
 
     for (size_t j = 0; j < this->file_blocks.size(); j++)
     {

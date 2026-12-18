@@ -1430,7 +1430,10 @@ int FtpClient::GetRange(const std::string &path, void *buffer, uint64_t size, ui
 	FtpClose(nData);
 	mp_ftphandle->offset = 0;
 
-	return 1;
+	// A short transfer means the data connection ended early (or a cancel
+	// shut it down): report failure so callers do not consume the partial
+	// buffer as if it were the whole range.
+	return remaining == 0 ? 1 : 0;
 }
 
 /*

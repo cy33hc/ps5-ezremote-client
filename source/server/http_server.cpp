@@ -4286,10 +4286,12 @@ namespace HttpServer
                 [pkg_data](size_t offset, size_t length, DataSink &sink) {
                     size_t to_read = MIN(length, (size_t) 1048576);
                     char *buf = (char*) malloc(to_read);
+                    // One mutex serializes the second connection: several
+                    // streams can ask for source ranges at the same time.
+                    static std::mutex range_mutex;
                     size_t written = pkg_data->split_file->GetWriteBytes();
                     if (pkg_data->range_client != nullptr && offset + to_read > written)
                     {
-                        static std::mutex range_mutex;
                         std::lock_guard<std::mutex> lock(range_mutex);
 
                         if (pkg_data->range_client->GetRange(pkg_data->path, buf, to_read, offset))
@@ -4301,6 +4303,22 @@ namespace HttpServer
                     }
 
                     ssize_t bytes_read = pkg_data->split_file->Read(buf, to_read, offset);
+                    if (bytes_read <= 0 && pkg_data->range_client != nullptr)
+                    {
+                        // The blocks cannot serve this range: they were
+                        // reclaimed after the reader fell behind, or this is
+                        // a retry from an earlier offset. Ask the source
+                        // instead of ending the install with a truncated
+                        // package.
+                        std::lock_guard<std::mutex> lock(range_mutex);
+
+                        if (pkg_data->range_client->GetRange(pkg_data->path, buf, to_read, offset))
+                        {
+                            sink.write(buf, to_read);
+                            free(buf);
+                            return true;
+                        }
+                    }
                     if (bytes_read <= 0)
                     {
                         free(buf);

@@ -31,13 +31,16 @@ SplitFile::~SplitFile()
 {
     for (int i = 0; i < this->file_blocks.size(); i++)
     {
-        if (this->file_blocks[i] != nullptr && this->file_blocks[i]->status != BLOCK_STATUS_DELETED)
+        if (this->file_blocks[i] != nullptr)
         {
             if (this->file_blocks[i]->fd != -1)
             {
                 close(this->file_blocks[i]->fd);
             }
-            remove(this->file_blocks[i]->block_file.c_str());
+            if (this->file_blocks[i]->status != BLOCK_STATUS_DELETED)
+            {
+                remove(this->file_blocks[i]->block_file.c_str());
+            }
             delete this->file_blocks[i];
         }
     }
@@ -71,7 +74,8 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
     block_offset = offset % this->block_size;
 
     while ((block_num >= this->file_blocks.size() && !this->complete) ||
-           (block_num < this->file_blocks.size() && this->file_blocks[block_num]->status == BLOCK_STATUS_NOT_EXISTS))
+           (block_num < this->file_blocks.size() && this->file_blocks[block_num] != nullptr &&
+            this->file_blocks[block_num]->status == BLOCK_STATUS_NOT_EXISTS))
     {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -84,7 +88,7 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
         return 0;
 
     block = this->file_blocks[block_num];
-    if (block->status == BLOCK_STATUS_DELETED)
+    if (block == nullptr || block->status == BLOCK_STATUS_DELETED)
     {
         return -1;
     }
@@ -142,7 +146,8 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
         block_offset = 0;
 
         while ((block_num > this->file_blocks.size() - 1 && !this->complete) ||
-               (block_num < this->file_blocks.size() && this->file_blocks[block_num]->status == BLOCK_STATUS_NOT_EXISTS))
+               (block_num < this->file_blocks.size() && this->file_blocks[block_num] != nullptr &&
+                this->file_blocks[block_num]->status == BLOCK_STATUS_NOT_EXISTS))
         {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
@@ -155,6 +160,8 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
             break;
 
         block = this->file_blocks[block_num];
+        if (block == nullptr || block->status == BLOCK_STATUS_DELETED)
+            return -1;
     }
 
     // delete blocks before the first read offset block. Assumuption, that reads are always
@@ -170,8 +177,6 @@ ssize_t SplitFile::Read(char *buf, size_t buf_size, size_t offset)
             }
             this->file_blocks[j]->status = BLOCK_STATUS_DELETED;
             remove(this->file_blocks[j]->block_file.c_str());
-            delete (this->file_blocks[j]);
-            this->file_blocks[j] = nullptr;
         }
     }
 

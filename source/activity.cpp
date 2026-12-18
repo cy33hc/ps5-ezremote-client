@@ -100,6 +100,25 @@ namespace Activities
             activity->item = item;
     }
 
+    void Message(uint64_t id, const std::string &message)
+    {
+        std::lock_guard<std::mutex> lock(activity_mutex);
+        Activity *activity = Find(id);
+        if (activity != nullptr)
+            activity->message = message;
+    }
+
+    void MessageCurrent(const std::string &message)
+    {
+        if (activity_current_id == 0)
+            return;
+
+        std::lock_guard<std::mutex> lock(activity_mutex);
+        Activity *activity = Find(activity_current_id);
+        if (activity != nullptr)
+            activity->message = message;
+    }
+
     void CountCurrent(uint32_t done, uint32_t total)
     {
         if (activity_current_id == 0)
@@ -160,6 +179,7 @@ namespace Activities
 
         activity->state = ACTIVITY_FAILED;
         activity->finished = Util::GetTick();
+        activity->message.clear();
         if (!error.empty())
             activity->item = error;
     }
@@ -173,6 +193,7 @@ namespace Activities
 
         activity->state = ACTIVITY_PARTIAL;
         activity->finished = Util::GetTick();
+        activity->message.clear();
         if (!error.empty())
             activity->item = error;
     }
@@ -186,6 +207,8 @@ namespace Activities
 
         activity->state = state;
         activity->finished = Util::GetTick();
+        // The retry/resume notice belongs to the running phase only.
+        activity->message.clear();
         if (!error.empty())
             activity->item = error;
         if (state != ACTIVITY_DONE)

@@ -46,6 +46,9 @@ static bool show_ezremote_server_warning;
 
 static char txt_http_server_port[6];
 static char txt_bg_download_size[32];
+// Resume settings are edited in MB / retry counts, not raw bytes.
+static char txt_resume_file_size[16];
+static char txt_transfer_retries[16];
 
 bool is_server_started = false;
 bool ezremote_server_version_match = true;
@@ -136,6 +139,8 @@ namespace Windows
         sprintf(remote_filter, "");
         sprintf(txt_http_server_port, "%d", http_server_port);
         sprintf(txt_bg_download_size, "%lu", minimum_backgrond_file_size);
+        sprintf(txt_resume_file_size, "%d", resume_file_size / (1024 * 1024));
+        sprintf(txt_transfer_retries, "%d", transfer_retries);
         dont_prompt_overwrite = false;
         confirm_transfer_state = -1;
         dont_prompt_overwrite_cb = false;
@@ -2231,6 +2236,13 @@ namespace Windows
                         ImGui::TextDisabled("%s", item.item.c_str());
                         ImGui::SetWindowFontScale(1.0f);
                     }
+                    if (!item.message.empty())
+                    {
+                        // Retry/resume notice for the current item.
+                        ImGui::SetWindowFontScale(0.75f);
+                        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.0f, 1.0f), "%s", item.message.c_str());
+                        ImGui::SetWindowFontScale(1.0f);
+                    }
                     if (item.state == ACTIVITY_RUNNING && item.total > 0)
                     {
                         float fraction = item.done * 1.0f / (float) item.total;
@@ -2423,6 +2435,49 @@ namespace Windows
                     ime_callback = SingleValueImeCallback;
                     ime_after_update = AfterMinBgDlSizeChangeCallback;
                     Dialog::initImeDialog(lang_strings[STR_BG_DOWNLOAD_MIN_SIZE], txt_bg_download_size, 16, SCE_IME_TYPE_NUMBER, 1050, 80);
+                    gui_mode = GUI_MODE_IME;
+                }
+                ImGui::PopStyleVar();
+                ImGui::Separator();
+
+                field_size = ImGui::CalcTextSize(lang_strings[STR_RESUME_FILE_SIZE]);
+                width = field_size.x + 45;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                ImGui::Text("%s", lang_strings[STR_RESUME_FILE_SIZE]);
+                ImGui::SameLine();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 1.0f));
+                sprintf(id, "%s MB##resume_file_size", txt_resume_file_size);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                if (ImGui::Button(id, ImVec2(835-width, 0)))
+                {
+                    ResetImeCallbacks();
+                    ime_single_field = txt_resume_file_size;
+                    ime_field_size = 9;
+                    ime_callback = SingleValueImeCallback;
+                    ime_after_update = AfterResumeSizeCallback;
+                    Dialog::initImeDialog(lang_strings[STR_RESUME_FILE_SIZE], txt_resume_file_size, 9, SCE_IME_TYPE_NUMBER, 1050, 80);
+                    gui_mode = GUI_MODE_IME;
+                }
+                ImGui::PopStyleVar();
+
+                field_size = ImGui::CalcTextSize(lang_strings[STR_RETRIES]);
+                width = field_size.x + 45;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                ImGui::Text("%s", lang_strings[STR_RETRIES]);
+                ImGui::SameLine();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 1.0f));
+                sprintf(id, "%s##transfer_retries", txt_transfer_retries);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                if (ImGui::Button(id, ImVec2(835-width, 0)))
+                {
+                    ResetImeCallbacks();
+                    ime_single_field = txt_transfer_retries;
+                    ime_field_size = 3;
+                    ime_callback = SingleValueImeCallback;
+                    ime_after_update = AfterRetriesCallback;
+                    Dialog::initImeDialog(lang_strings[STR_RETRIES], txt_transfer_retries, 3, SCE_IME_TYPE_NUMBER, 1050, 80);
                     gui_mode = GUI_MODE_IME;
                 }
                 ImGui::PopStyleVar();
@@ -3341,6 +3396,35 @@ namespace Windows
         if (ime_result == IME_DIALOG_RESULT_FINISHED)
         {
             minimum_backgrond_file_size = atol(txt_bg_download_size);
+        }
+    }
+
+    void AfterResumeSizeCallback(int ime_result)
+    {
+        if (ime_result == IME_DIALOG_RESULT_FINISHED)
+        {
+            long mb = strtol(txt_resume_file_size, nullptr, 10);
+            if (mb < 0)
+                mb = 0;
+            if (mb > 2000)
+                mb = 2000;
+            resume_file_size = (int)(mb * 1024 * 1024);
+            // Show the clamped value so the button label stays truthful.
+            sprintf(txt_resume_file_size, "%ld", mb);
+        }
+    }
+
+    void AfterRetriesCallback(int ime_result)
+    {
+        if (ime_result == IME_DIALOG_RESULT_FINISHED)
+        {
+            int retries = atoi(txt_transfer_retries);
+            if (retries < 0)
+                retries = 0;
+            if (retries > 20)
+                retries = 20;
+            transfer_retries = retries;
+            sprintf(txt_transfer_retries, "%d", retries);
         }
     }
 

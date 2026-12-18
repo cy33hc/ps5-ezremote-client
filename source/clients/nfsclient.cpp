@@ -206,10 +206,16 @@ int NfsClient::Get(const std::string &outputfile, const std::string &ppath, uint
 		return 0;
 	}
 
-	int out = FS::Create(outputfile);
+	// Resuming continues the remote read at the offset and appends to the
+	// existing .part file instead of starting a new one.
+	if (offset > 0)
+		nfs_lseek(nfs, nfsfh, offset, SEEK_SET, NULL);
+
+	int out = offset > 0 ? FS::Append(outputfile) : FS::Create(outputfile);
 	if (out < 0)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
+		nfs_close(nfs, nfsfh);
 		return 0;
 	}
 
@@ -217,6 +223,8 @@ int NfsClient::Get(const std::string &outputfile, const std::string &ppath, uint
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = nfs_read(nfs, nfsfh, BUF_SIZE, buff)) > 0)
 	{
 		if (count < 0)
@@ -407,13 +415,13 @@ bool NfsClient::FileExists(const std::string &ppath)
  */
 int NfsClient::Put(const std::string &inputfile, const std::string &ppath, uint64_t offset)
 {
-	int64_t transfer_total = FS::GetSize(inputfile);
-	if (transfer_total < 0)
+	int64_t local_size = FS::GetSize(inputfile);
+	if (local_size < 0 || offset > (uint64_t)local_size)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
 		return 0;
 	}
-	SetTotalBytes((uint64_t) transfer_total);
+	SetTotalBytes((uint64_t) local_size);
 
 	int in = FS::OpenRead(inputfile);
 	if (in < 0)
@@ -434,13 +442,24 @@ int NfsClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 	if (ret != 0)
 	{
 		sprintf(response, "%s", nfs_get_error(nfs));
+		FS::Close(in);
 		return 0;
+	}
+
+	// Resuming skips the bytes the remote .part file already has and writes
+	// into it at the right offset.
+	if (offset > 0)
+	{
+		FS::Seek(in, offset);
+		nfs_lseek(nfs, nfsfh, offset, SEEK_SET, NULL);
 	}
 
 	void* buff = malloc(BUF_SIZE);
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = FS::Read(in, buff, BUF_SIZE)) != 0)
 	{
 		if (count < 0)
@@ -627,6 +646,18 @@ void NfsClient::Cancel()
 ClientType NfsClient::clientType()
 {
 	return CLIENT_TYPE_NFS;
+}
+
+bool NfsClient::SupportsRange(const std::string &path)
+{
+	// NFS reads are offsettable natively.
+	return true;
+}
+
+bool NfsClient::SupportsResumeUpload(const std::string &path)
+{
+	// NFS writes can seek into an existing file.
+	return true;
 }
 
 uint32_t NfsClient::SupportedActions()

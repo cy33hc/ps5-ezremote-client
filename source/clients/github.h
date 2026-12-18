@@ -20,6 +20,7 @@ public:
     int Head(const std::string &path, void *buffer, uint64_t len);
     bool FileExists(const std::string &path);
     std::string GetRedirectUrl(const std::string &path);
+    bool SupportsRange(const std::string &path);
 
 private:
     struct GitAsset

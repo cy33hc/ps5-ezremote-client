@@ -272,6 +272,10 @@ export interface Settings {
   enableBackgroundDownload: boolean;
   showActivityDialog: boolean;
   minimumBackgroundFileSize: number;
+  /** Transfers larger than this resume through a .part file (bytes). */
+  resumeFileSize: number;
+  /** Extra attempts after the first for resumable transfers. */
+  transferRetries: number;
   headlessMode: boolean;
   httpServerPort: number;
   compressedFilePath: string;
@@ -448,6 +452,8 @@ export interface Activity {
   itemsTotal: number;
   label: string;
   item: string;
+  /** Transient retry/resume notice for the current item; empty when none. */
+  message?: string;
   done: number;
   total: number;
   elapsed: number;
@@ -500,6 +506,22 @@ export async function remoteEdit(site: string, item: string, content: string): P
 
 export async function transferStatus(id: string): Promise<TransferState> {
   return request<TransferState>(`/__local__/transfer?id=${encodeURIComponent(id)}`);
+}
+
+/**
+ * Bytes the console already holds for a partial upload of this file, so an
+ * interrupted upload can resume instead of starting over. Best effort: 0 when
+ * the console cannot be reached or holds nothing yet.
+ */
+export async function uploadResumeSize(destination: string, filename: string): Promise<number> {
+  try {
+    const data = await request<{ size?: number }>(
+      `/__local__/uploadResumeSize?destination=${encodeURIComponent(destination)}&filename=${encodeURIComponent(filename)}`,
+    );
+    return Number(data.size) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 export function downloadFileUrl(path: string): string {

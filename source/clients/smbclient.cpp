@@ -216,7 +216,12 @@ int SmbClient::Get(const std::string &outputfile, const std::string &ppath, uint
 		return 0;
 	}
 
-	int out = FS::Create(outputfile);
+	// Resuming continues the remote read at the offset and appends to the
+	// existing .part file instead of starting a new one.
+	if (offset > 0)
+		smb2_lseek(smb2, in, offset, SEEK_SET, NULL);
+
+	int out = offset > 0 ? FS::Append(outputfile) : FS::Create(outputfile);
 	if (out < 0)
 	{
 		snprintf(response, sizeof(response), "%s", lang_strings[STR_FAILED]);
@@ -235,6 +240,8 @@ int SmbClient::Get(const std::string &outputfile, const std::string &ppath, uint
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = smb2_read(smb2, in, buff, max_read_size)) != 0)
 	{
 		if (count < 0)
@@ -439,13 +446,13 @@ int SmbClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 	std::string path = std::string(ppath);
 	path = Util::Trim(path, "/");
 
-	int64_t transfer_total = FS::GetSize(inputfile);
-	if (transfer_total < 0)
+	int64_t local_size = FS::GetSize(inputfile);
+	if (local_size < 0 || offset > (uint64_t)local_size)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
 		return 0;
 	}
-	SetTotalBytes((uint64_t) transfer_total);
+	SetTotalBytes((uint64_t) local_size);
 
 	int in = FS::OpenRead(inputfile);
 	if (in < 0)
@@ -454,13 +461,25 @@ int SmbClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 		return 0;
 	}
 	
-	struct smb2fh* out = smb2_open(smb2, path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+	// Resuming skips the bytes the remote .part file already has and writes
+	// into it at the right offset; a fresh upload truncates so stale data
+	// cannot linger past the new end.
+	if (offset > 0)
+		FS::Seek(in, offset);
+
+	int flags = O_WRONLY | O_CREAT;
+	if (offset == 0)
+		flags |= O_TRUNC;
+	struct smb2fh* out = smb2_open(smb2, path.c_str(), flags);
 	if (out == NULL)
 	{
 		snprintf(response, sizeof(response), "%s", smb2_get_error(smb2));
 		FS::Close(in);
 		return 0;
 	}
+
+	if (offset > 0)
+		smb2_lseek(smb2, out, offset, SEEK_SET, NULL);
 
 	uint8_t* buff = (uint8_t*)malloc(max_write_size);
 	if (buff == NULL)
@@ -473,6 +492,8 @@ int SmbClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = FS::Read(in, buff, max_write_size)) > 0)
 	{
 		if (count < 0)
@@ -663,6 +684,18 @@ void SmbClient::Cancel()
 ClientType SmbClient::clientType()
 {
 	return CLIENT_TYPE_SMB;
+}
+
+bool SmbClient::SupportsRange(const std::string &path)
+{
+	// SMB reads are offsettable natively.
+	return true;
+}
+
+bool SmbClient::SupportsResumeUpload(const std::string &path)
+{
+	// SMB writes can seek into an existing file.
+	return true;
 }
 
 uint32_t SmbClient::SupportedActions()

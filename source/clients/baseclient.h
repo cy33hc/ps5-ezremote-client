@@ -46,6 +46,7 @@ public:
     ClientType clientType();
     uint32_t SupportedActions();
     void SetClientPathEncoding(bool enabled);
+    bool SupportsRange(const std::string &path);
     static std::string Escape(const std::string &url);
     static std::string UnEscape(const std::string &url);
     static int DownloadProgressCallback(void* ptr, double dTotalToDownload, double dNowDownloaded, double dTotalToUpload, double dNowUploaded);
@@ -66,6 +67,13 @@ protected:
     char response[512];
     bool connected = false;
     bool encode_path = true;
+    // Set by Size() from the server's Accept-Ranges / Content-Range reply.
+    bool range_supported = false;
+
+private:
+    // Sends a one-byte Range request and checks the Content-Range reply, so a
+    // server that ignores Range cannot corrupt a resumed .part file.
+    bool RangeProbe(const std::string &path, uint64_t offset);
 };
 
 #endif

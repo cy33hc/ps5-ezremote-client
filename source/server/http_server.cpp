@@ -642,7 +642,18 @@ namespace HttpServer
         Activities::ItemCurrent(src);
         UpdateTransfer(job->id, *loaded, job->total, CopyItemName(src));
         SetTransferLive(job->id, client, *loaded, true);
-        int put_result = client->Put(src, dest);
+
+        int64_t size = FS::GetSize(src);
+        int put_result;
+        if (size > (int64_t)resume_file_size && client->SupportsResumeUpload(dest))
+        {
+            // Same resumable path as the native UI: upload through a remote
+            // .part file, retrying from where the last attempt stopped.
+            client->SetTotalBytes((uint64_t) size);
+            put_result = Actions::UploadFileResumable(client, src.c_str(), dest.c_str(), (uint64_t) size);
+        }
+        else
+            put_result = client->Put(src, dest);
         SetTransferLive(job->id, nullptr, *loaded, false);
 
         // Some clients report success after an aborted upload, so the cancel
@@ -656,7 +667,6 @@ namespace HttpServer
             return false;
         }
 
-        int64_t size = FS::GetSize(src);
         if (size > 0)
             *loaded += (uint64_t) size;
         UpdateTransfer(job->id, *loaded, job->total, CopyItemName(src));
@@ -758,6 +768,32 @@ namespace HttpServer
 
         Activities::ItemCurrent(src);
         UpdateTransfer(job->id, *loaded, job->total, CopyItemName(src));
+
+        // Same resumable path as the native UI: download through a local .part
+        // file, resuming from its size when the server honours ranges. The
+        // partial file is kept so a retry or a later run continues it.
+        if (size > 0 && size > (uint64_t)resume_file_size && client->SupportsRange(src))
+        {
+            SetTransferLive(job->id, client, *loaded, true);
+            int ret = Actions::DownloadFileResumable(client, src.c_str(), dest.c_str(), size);
+            SetTransferLive(job->id, nullptr, *loaded, false);
+
+            // Some clients report success after an aborted transfer, so the
+            // cancel flag decides before the result is looked at.
+            if (Activities::Stopped())
+                return false;
+
+            if (ret != 1)
+            {
+                *failed += src + ",";
+                return false;
+            }
+
+            *loaded += size;
+            UpdateTransfer(job->id, *loaded, job->total, CopyItemName(src));
+            return true;
+        }
+
         int out = FS::Create(dest);
         if (out < 0)
         {
@@ -2025,6 +2061,8 @@ namespace HttpServer
                 json_object_object_add(item, "stateName", json_object_new_string(Activities::StateName(list[i].state)));
                 json_object_object_add(item, "label", json_object_new_string(list[i].label.c_str()));
                 json_object_object_add(item, "item", json_object_new_string(list[i].item.c_str()));
+                // Transient retry/resume notice for the current item.
+                json_object_object_add(item, "message", json_object_new_string(list[i].message.c_str()));
                 json_object_object_add(item, "done", json_object_new_uint64(list[i].done));
                 json_object_object_add(item, "total", json_object_new_uint64(list[i].total));
                 json_object_object_add(item, "elapsed", json_object_new_uint64(((list[i].finished > 0 ? list[i].finished : now) - list[i].started) / 1000000));
@@ -2972,6 +3010,8 @@ namespace HttpServer
             json_object_object_add(result, "hasWebPassword", json_object_new_boolean(strlen(web_password) > 0));
             json_object_object_add(result, "webSessionTimeout", json_object_new_int(web_session_timeout));
             json_object_object_add(result, "minimumBackgroundFileSize", json_object_new_int64((int64_t)minimum_backgrond_file_size));
+            json_object_object_add(result, "resumeFileSize", json_object_new_int64((int64_t)resume_file_size));
+            json_object_object_add(result, "transferRetries", json_object_new_int(transfer_retries));
             json_object_object_add(result, "headlessMode", json_object_new_boolean(headless_enabled));
             json_object_object_add(result, "httpServerPort", json_object_new_int(http_server_port));
             json_object_object_add(result, "compressedFilePath", json_object_new_string(compressed_file_path));
@@ -3056,6 +3096,20 @@ namespace HttpServer
             json_object *num_obj = json_object_object_get(jobj, "minimumBackgroundFileSize");
             if (num_obj != nullptr)
                 minimum_backgrond_file_size = (uint64_t)json_object_get_int64(num_obj);
+
+            num_obj = json_object_object_get(jobj, "resumeFileSize");
+            if (num_obj != nullptr)
+            {
+                int64_t size = json_object_get_int64(num_obj);
+                resume_file_size = size < 0 ? DEFAULT_RESUME_FILE_SIZE : (int)size;
+            }
+
+            num_obj = json_object_object_get(jobj, "transferRetries");
+            if (num_obj != nullptr)
+            {
+                int retries = json_object_get_int(num_obj);
+                transfer_retries = retries < 0 ? DEFAULT_TRANSFER_RETRIES : (retries > 20 ? 20 : retries);
+            }
 
             num_obj = json_object_object_get(jobj, "httpServerPort");
             if (num_obj != nullptr)
@@ -3306,6 +3360,9 @@ namespace HttpServer
                 size_t slash = path.find_last_of('/');
                 std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
                 res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+                // The provider seeks per call, so an interrupted download can
+                // be resumed with a Range request.
+                res.set_header("Accept-Ranges", "bytes");
                 res.set_content_provider(size, "application/octet-stream",
                     [held, path](size_t offset, size_t length, DataSink &sink) {
                         return held->GetRange(path, sink, length, offset) == 1;
@@ -3767,6 +3824,9 @@ namespace HttpServer
             int out = -1;
             std::string new_file;
             bool cancel_upload = false;
+            // A resumed chunk whose start does not match the file on disk:
+            // reported after the body so the page can restart the upload.
+            bool chunk_misaligned = false;
             content_reader(
                 [&](const MultipartFormData &item)
                 {
@@ -3782,7 +3842,38 @@ namespace HttpServer
                         if (chunk_number == 0)
                             out = FS::Create(new_file);
                         else if (chunk_number > 0)
+                        {
+                            // Resumed upload: an earlier attempt may have left
+                            // a partial or duplicated chunk behind. Cut the
+                            // file back to this chunk's start offset so the
+                            // append lands where the chunk belongs.
+                            int64_t expected = (int64_t) chunk_number * (int64_t) chunk_size;
+                            int64_t current = FS::GetSize(new_file);
+                            if (current < 0)
+                            {
+                                // The partial file is gone; the page must
+                                // restart from chunk 0.
+                                chunk_misaligned = true;
+                                return true;
+                            }
+                            if (current > expected)
+                            {
+                                int fd = open(new_file.c_str(), O_WRONLY);
+                                if (fd >= 0)
+                                {
+                                    ftruncate(fd, (off_t) expected);
+                                    close(fd);
+                                }
+                            }
+                            else if (current < expected)
+                            {
+                                // Bytes are missing; appending would misplace
+                                // every later chunk.
+                                chunk_misaligned = true;
+                                return true;
+                            }
                             out = FS::Append(new_file);
+                        }
                     }
                     return true;
                 },
@@ -3841,6 +3932,12 @@ namespace HttpServer
             if (out != -1)
             {
                 FS::Close(out);
+            }
+
+            if (chunk_misaligned)
+            {
+                failed(res, 200, "The partial file on the console no longer matches this upload; restarting it");
+                return;
             }
 
             if (cancel_upload)
@@ -4019,19 +4116,24 @@ namespace HttpServer
                 name = path.substr(slash_pos+1);
 
             res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+            // The provider seeks per call, so an interrupted download can be
+            // resumed with a Range request.
+            res.set_header("Accept-Ranges", "bytes");
+            std::shared_ptr<std::vector<char>> buffer = std::make_shared<std::vector<char>>(4 * 1024 * 1024);
             res.set_content_provider(
                 size, "application/octet-stream",
-                [in](size_t offset, size_t length, DataSink &sink) {
+                [in, buffer](size_t offset, size_t length, DataSink &sink) {
                     // One reusable heap buffer instead of a 1 MB stack VLA per
-                    // call, and read sequentially rather than seeking each time.
-                    static thread_local std::vector<char> buffer(4 * 1024 * 1024);
-                    size_t size_to_read = std::min(static_cast<size_t>(length), buffer.size());
+                    // call. Seek on every call: a Range request starts the
+                    // stream at an arbitrary offset.
+                    size_t size_to_read = std::min(static_cast<size_t>(length), buffer->size());
 
-                    size_t read_len = FS::Read(in, buffer.data(), size_to_read);
+                    FS::Seek(in, offset);
+                    size_t read_len = FS::Read(in, buffer->data(), size_to_read);
                     if (read_len == 0)
                         return false;
 
-                    return sink.write(buffer.data(), read_len);
+                    return sink.write(buffer->data(), read_len);
                 },
                 [in](bool success) {
                     FS::Close(in);

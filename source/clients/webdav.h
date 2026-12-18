@@ -23,10 +23,23 @@ public:
     std::vector<DirEntry> ListDir(const std::string &path);
     ClientType clientType();
     uint32_t SupportedActions();
+    bool SupportsRange(const std::string &path);
+    bool SupportsResumeUpload(const std::string &path);
     static std::string GetHttpUrl(std::string url);
 
 private:
     bool PropFind(const std::string &path, int depth, CHTTPClient::HttpResponse &res);
+    // Uploads the tail of a local file with PATCH + Content-Range so an
+    // interrupted upload can resume onto a remote .part file. Returns -1 when
+    // the server rejects partial uploads, so callers do not retry.
+    int PatchUpload(const std::string &inputfile, const std::string &path, uint64_t offset);
+    static size_t PatchReadCallback(void *buffer, size_t size, size_t nmemb, void *userdata);
+
+    struct PatchReadState
+    {
+        int fd;
+        WebDAVClient *owner;
+    };
 };
 
 #endif

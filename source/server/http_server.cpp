@@ -650,7 +650,7 @@ namespace HttpServer
             // Same resumable path as the native UI: upload through a remote
             // .part file, retrying from where the last attempt stopped.
             client->SetTotalBytes((uint64_t) size);
-            put_result = Actions::UploadFileResumable(client, src.c_str(), dest.c_str(), (uint64_t) size);
+            put_result = Actions::UploadFileResumable(client, src.c_str(), dest.c_str(), (uint64_t) size, transfer_retries);
         }
         else
             put_result = client->Put(src, dest);
@@ -775,7 +775,7 @@ namespace HttpServer
         if (size > 0 && size > (uint64_t)resume_file_size && client->SupportsRange(src))
         {
             SetTransferLive(job->id, client, *loaded, true);
-            int ret = Actions::DownloadFileResumable(client, src.c_str(), dest.c_str(), size);
+            int ret = Actions::DownloadFileResumable(client, src.c_str(), dest.c_str(), size, transfer_retries);
             SetTransferLive(job->id, nullptr, *loaded, false);
 
             // Some clients report success after an aborted transfer, so the

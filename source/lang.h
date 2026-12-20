@@ -205,6 +205,9 @@
 	FUNC(STR_RETRIES)                       \
 	FUNC(STR_RETRYING)                      \
 	FUNC(STR_RESUMING_DOWNLOAD)             \
+	FUNC(STR_PARALLEL_DOWNLOAD_THREADS)     \
+	FUNC(STR_DOWNLOAD_THREADS_TOOLTIP)      \
+	FUNC(STR_PENDING)                       \
 
 #define GET_VALUE(x) x,
 #define GET_STRING(x) #x,
@@ -214,7 +217,7 @@ enum
 	FOREACH_STR(GET_VALUE)
 };
 
-#define LANG_STRINGS_NUM 201
+#define LANG_STRINGS_NUM 204
 #define LANG_ID_SIZE 64
 #define LANG_STR_SIZE 384
 extern char lang_identifiers[LANG_STRINGS_NUM][LANG_ID_SIZE];

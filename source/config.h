@@ -45,6 +45,8 @@
 #define CONFIG_REMOTE_HTTP_SERVER_TYPE "remote_server_http_server_type"
 #define CONFIG_REMOTE_DEFAULT_DIRECTORY "remote_server_default_directory"
 #define CONFIG_REMOTE_ENABLE_DISK_CACHE "remote_server_enable_disk_cache"
+#define CONFIG_REMOTE_TRANSFER_RETRIES "remote_server_transfer_retries"
+#define CONFIG_REMOTE_PARALLEL_DOWNLOAD_THREADS "remote_server_parallel_download_threads"
 
 #define CONFIG_ALLDEBRID_API_KEY "alldebrid_api_key"
 #define CONFIG_REALDEBRID_API_KEY "realdebrid_api_key"
@@ -74,6 +76,11 @@
 // default matches the switch port so big PKGs survive a dropped connection.
 #define DEFAULT_RESUME_FILE_SIZE (100 * 1024 * 1024)
 #define DEFAULT_TRANSFER_RETRIES 3
+// Large range-honouring downloads split the file into this many partitions,
+// one streaming connection each. Clamped to 1..MAX_PARALLEL_DOWNLOAD_THREADS.
+#define CONFIG_PARALLEL_DOWNLOAD_THREADS "parallel_download_threads"
+#define DEFAULT_PARALLEL_DOWNLOAD_THREADS 2
+#define MAX_PARALLEL_DOWNLOAD_THREADS 6
 
 #define CONFIG_ENABLE_BG_DOWNLOAD "enable_background_download"
 #define CONFIG_SHOW_ACTIVITY_DIALOG "show_activity_dialog"
@@ -105,6 +112,11 @@ struct RemoteSettings
     char http_server_type[24];
     char default_directory[256];
     bool enable_disk_cache;
+    // Extra attempts after the first for resumable transfers of this server,
+    // and the worker count for its parallel downloads. Seeded from the
+    // [Global] defaults when the site section has no value yet.
+    int transfer_retries;
+    int parallel_download_threads;
     RemoteClient *client;
 };
 
@@ -144,8 +156,13 @@ extern bool auto_delete_tmp_pkg;
 extern int max_edit_file_size;
 // Transfers above this size download/upload through a .part file that is
 // resumed after a failure; retries count extra attempts after the first.
+// transfer_retries and parallel_download_threads are per-server now; the
+// globals remain as the defaults that seed each site's values.
 extern int resume_file_size;
 extern int transfer_retries;
+// Worker threads for parallel partitioned downloads (1..MAX_PARALLEL_DOWNLOAD_THREADS);
+// default that seeds each site's parallel_download_threads.
+extern int parallel_download_threads;
 extern unsigned char cipher_key[32];
 extern unsigned char cipher_iv[16];
 extern bool show_hidden_files;

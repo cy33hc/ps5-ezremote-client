@@ -23,6 +23,10 @@ public:
     int GetRange(const std::string &path, DataSink &sink, uint64_t size, uint64_t offset);
     int GetRange(void *fp, void *buffer, uint64_t size, uint64_t offset);
     int GetRange(void *fp, DataSink &sink, uint64_t size, uint64_t offset);
+    // Streams [offset, offset+size) through cb as it arrives, instead of
+    // buffering the range; the parallel downloader runs one of these per
+    // partition. Returns 1 when the whole range was delivered.
+    int GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb);
     int Put(const std::string &inputfile, const std::string &path, uint64_t offset=0);
     int Rename(const std::string &src, const std::string &dst);
     int Delete(const std::string &path);
@@ -74,6 +78,10 @@ private:
     // Sends a one-byte Range request and checks the Content-Range reply, so a
     // server that ignores Range cannot corrupt a resumed .part file.
     bool RangeProbe(const std::string &path, uint64_t offset);
+    // Write callback of GetRangeStream: verifies the range once (the response
+    // headers arrive before the first body byte), then clips the stream to the
+    // requested range and forwards it. A short return aborts the transfer.
+    static size_t RangeStreamWriteCallback(void *pCurlData, size_t usBlockCount, size_t usBlockSize, void *pUserData);
 };
 
 #endif

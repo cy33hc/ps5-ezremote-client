@@ -1585,6 +1585,8 @@ export default function App() {
                   dest: values.dest,
                   use_alldebrid: values.alldebrid,
                   use_realdebrid: values.realdebrid,
+                  retries: values.retries,
+                  num_of_threads: values.numOfThreads,
                 });
                 notify("Download queued", "success");
               });
@@ -2540,6 +2542,18 @@ interface UrlValues {
   realdebrid: boolean;
   diskCache: boolean;
   rpi: boolean;
+  /** Extra attempts after the first; undefined uses the server's default. */
+  retries?: number;
+  /** Number of parallel worker threads; undefined uses the server's default. */
+  numOfThreads?: number;
+}
+
+// Numeric form field value: undefined when empty or not a finite number.
+function optionalNumber(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return undefined;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? Math.trunc(value) : undefined;
 }
 
 // Windows-style copy name: "file.txt" -> "file (2).txt", "folder" -> "folder (2)".
@@ -2624,6 +2638,10 @@ function UrlDialog({
   const [debrid, setDebrid] = useState<DebridChoice>(() => loadUrlOptions().debrid);
   const [rpi, setRpi] = useState(() => loadUrlOptions().rpi);
   const [diskCache, setDiskCache] = useState(() => loadUrlOptions().diskCache);
+  // Download-only transfer settings; empty max retries means "use the
+  // server's default". Threads defaults to 2 and is capped at 6.
+  const [maxRetries, setMaxRetries] = useState("");
+  const [numThreads, setNumThreads] = useState("2");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isInstall = mode === "install";
@@ -2671,6 +2689,9 @@ function UrlDialog({
         target = joinPath(folder, name);
       }
 
+      // The Threads field caps at 6; clamp typed values to match.
+      const threads = optionalNumber(numThreads);
+
       await onSubmit({
         url: url.trim(),
         dest: target,
@@ -2678,6 +2699,8 @@ function UrlDialog({
         realdebrid: debrid === "realdebrid",
         diskCache,
         rpi,
+        retries: optionalNumber(maxRetries),
+        numOfThreads: threads === undefined ? undefined : Math.min(6, Math.max(1, threads)),
       });
       onClose();
     } catch (cause) {
@@ -2729,6 +2752,35 @@ function UrlDialog({
                 }}
                 className="input mt-1.5 font-mono text-xs"
               />
+            </div>
+          </div>
+        ) : null}
+        {!isInstall ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-mist-500">Max retries</label>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={maxRetries}
+                onChange={(event) => setMaxRetries(event.target.value)}
+                placeholder="Server default"
+                className="input mt-1.5"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-mist-500">Threads</label>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={numThreads}
+                onChange={(event) => setNumThreads(event.target.value)}
+                placeholder="Server default"
+                className="input mt-1.5"
+              />
+              <p className="mt-1 text-[11px] text-mist-500">Reduce the threads if downloads fail</p>
             </div>
           </div>
         ) : null}

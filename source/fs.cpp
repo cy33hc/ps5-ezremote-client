@@ -96,14 +96,14 @@ namespace FS
 
     int Create(const std::string &path)
     {
-        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0777);
 
         return fd;
     }
 
     int OpenRW(const std::string &path)
     {
-        int fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+        int fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0777);
         return fd;
     }
 
@@ -111,7 +111,7 @@ namespace FS
     {
         // No O_TRUNC: the caller keeps the existing content and grows or
         // rewrites it in place.
-        int fd = open(path.c_str(), O_RDWR, 0666);
+        int fd = open(path.c_str(), O_RDWR, 0777);
         return fd;
     }
 
@@ -123,7 +123,7 @@ namespace FS
 
     int Append(const std::string &path)
     {
-        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0777);
         return fd;
     }
 
@@ -240,7 +240,7 @@ namespace FS
 
     bool Save(const std::string &path, const void *data, uint32_t size)
     {
-        int fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+        int fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0777);
         if (fd == -1)
             return false;
 
@@ -523,7 +523,7 @@ namespace FS
 
         uint64_t total_size = file_stat.st_size;
 
-        int dest = open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        int dest = open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0777);
         if (dest == -1)
         {
             close(src);

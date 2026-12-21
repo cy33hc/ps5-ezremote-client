@@ -101,6 +101,18 @@ namespace HttpServer
         uint64_t total = 0;
     };
 
+    // Progress hook for parallel downloads: the partitioned pipeline reports
+    // the total bytes landed in the current file's .part file. The copy job
+    // adds the bytes of the files finished before it, so the transfer bar
+    // keeps moving on multi-file jobs too. UpdateTransfer feeds the activity
+    // as well, so the whole job's progress stays consistent.
+    struct ParallelTransferProgress
+    {
+        std::string id;
+        uint64_t base;
+        uint64_t total;
+    };
+
     std::string dump_headers(const Headers &headers)
     {
         std::string s;
@@ -600,6 +612,16 @@ namespace HttpServer
         return total;
     }
 
+    // Extra attempts after the first for a copy job's site; the per-server
+    // setting now lives in the site section, with the global as fallback.
+    static int SiteTransferRetries(const std::string &site)
+    {
+        std::map<std::string, RemoteSettings>::iterator it = site_settings.find(site);
+        if (it != site_settings.end())
+            return it->second.transfer_retries;
+        return transfer_retries;
+    }
+
     static bool CopyLocalToRemote(RemoteClient *client, const CopyJob *job, const std::string &src,
                                   const std::string &dest, uint64_t *loaded, std::string *failed)
     {
@@ -650,7 +672,7 @@ namespace HttpServer
             // Same resumable path as the native UI: upload through a remote
             // .part file, retrying from where the last attempt stopped.
             client->SetTotalBytes((uint64_t) size);
-            put_result = Actions::UploadFileResumable(client, src.c_str(), dest.c_str(), (uint64_t) size, transfer_retries);
+            put_result = Actions::UploadFileResumable(client, src.c_str(), dest.c_str(), (uint64_t) size, SiteTransferRetries(job->site));
         }
         else
             put_result = client->Put(src, dest);
@@ -722,6 +744,12 @@ namespace HttpServer
         return tmp_client.Post(url, headers, body, res) && HTTP_SUCCESS(res.iCode);
     }
 
+    static void ParallelTransferProgressFn(void *arg, uint64_t landed)
+    {
+        ParallelTransferProgress *progress = static_cast<ParallelTransferProgress *>(arg);
+        UpdateTransfer(progress->id, progress->base + landed, progress->total, "");
+    }
+
     static bool CopyRemoteToLocal(RemoteClient *client, const CopyJob *job, const std::string &src,
                                   const std::string &dest, bool is_dir, uint64_t *loaded, std::string *failed)
     {
@@ -771,12 +799,30 @@ namespace HttpServer
 
         // Same resumable path as the native UI: download through a local .part
         // file, resuming from its size when the server honours ranges. The
-        // partial file is kept so a retry or a later run continues it.
+        // partial file is kept so a retry or a later run continues it. Large
+        // files go through the parallel partitioned download when the site's
+        // parallel_download_threads setting asks for it.
         if (size > 0 && size > (uint64_t)resume_file_size && client->SupportsRange(src))
         {
-            SetTransferLive(job->id, client, *loaded, true);
-            int ret = Actions::DownloadFileResumable(client, src.c_str(), dest.c_str(), size, transfer_retries);
-            SetTransferLive(job->id, nullptr, *loaded, false);
+            std::map<std::string, RemoteSettings>::iterator setting = site_settings.find(job->site);
+            RemoteSettings *site = (setting != site_settings.end()) ? &setting->second : nullptr;
+
+            int ret;
+            if (site != nullptr && site->parallel_download_threads > 1)
+            {
+                // Workers stream the partitions over their own pooled
+                // connections to this site; the hook keeps the transfer bar
+                // moving as the pieces land.
+                ParallelTransferProgress progress = { job->id, *loaded, job->total };
+                ret = Actions::DownloadFileParallel(site, client, src.c_str(), dest.c_str(), size,
+                                                    ParallelTransferProgressFn, &progress);
+            }
+            else
+            {
+                SetTransferLive(job->id, client, *loaded, true);
+                ret = Actions::DownloadFileResumable(client, src.c_str(), dest.c_str(), size, SiteTransferRetries(job->site));
+                SetTransferLive(job->id, nullptr, *loaded, false);
+            }
 
             // Some clients report success after an aborted transfer, so the
             // cancel flag decides before the result is looked at.
@@ -1716,6 +1762,8 @@ namespace HttpServer
                 json_object_object_add(item, "defaultDirectory", json_object_new_string(setting.default_directory));
                 json_object_object_add(item, "enableRpi", json_object_new_boolean(setting.enable_rpi));
                 json_object_object_add(item, "enableDiskCache", json_object_new_boolean(setting.enable_disk_cache));
+                json_object_object_add(item, "retries", json_object_new_int(setting.transfer_retries));
+                json_object_object_add(item, "num_of_threads", json_object_new_int(setting.parallel_download_threads));
 
                 uint32_t capabilities = 0;
                 if (strlen(setting.server) > 0)
@@ -1809,6 +1857,20 @@ namespace HttpServer
             json_object *cache_obj = json_object_object_get(jobj, "enableDiskCache");
             if (cache_obj != nullptr)
                 setting.enable_disk_cache = json_object_get_boolean(cache_obj) != 0;
+
+            json_object *num_obj = json_object_object_get(jobj, "retries");
+            if (num_obj != nullptr)
+            {
+                int retries = json_object_get_int(num_obj);
+                setting.transfer_retries = retries < 0 ? 0 : (retries > 20 ? 20 : retries);
+            }
+
+            num_obj = json_object_object_get(jobj, "num_of_threads");
+            if (num_obj != nullptr)
+            {
+                int threads = json_object_get_int(num_obj);
+                setting.parallel_download_threads = threads < 1 ? 1 : (threads > MAX_PARALLEL_DOWNLOAD_THREADS ? MAX_PARALLEL_DOWNLOAD_THREADS : threads);
+            }
 
             CONFIG::SetClientType(&setting);
             CONFIG::SaveSiteConfig(name);
@@ -3014,7 +3076,6 @@ namespace HttpServer
             json_object_object_add(result, "webSessionTimeout", json_object_new_int(web_session_timeout));
             json_object_object_add(result, "minimumBackgroundFileSize", json_object_new_int64((int64_t)minimum_backgrond_file_size));
             json_object_object_add(result, "resumeFileSize", json_object_new_int64((int64_t)resume_file_size));
-            json_object_object_add(result, "transferRetries", json_object_new_int(transfer_retries));
             json_object_object_add(result, "headlessMode", json_object_new_boolean(headless_enabled));
             json_object_object_add(result, "httpServerPort", json_object_new_int(http_server_port));
             json_object_object_add(result, "compressedFilePath", json_object_new_string(compressed_file_path));
@@ -3105,13 +3166,6 @@ namespace HttpServer
             {
                 int64_t size = json_object_get_int64(num_obj);
                 resume_file_size = size < 0 ? DEFAULT_RESUME_FILE_SIZE : (int)size;
-            }
-
-            num_obj = json_object_object_get(jobj, "transferRetries");
-            if (num_obj != nullptr)
-            {
-                int retries = json_object_get_int(num_obj);
-                transfer_retries = retries < 0 ? DEFAULT_TRANSFER_RETRIES : (retries > 20 ? 20 : retries);
             }
 
             num_obj = json_object_object_get(jobj, "httpServerPort");

@@ -20,6 +20,8 @@ interface FormState {
   defaultDirectory: string;
   enableRpi: boolean;
   enableDiskCache: boolean;
+  retries: string;
+  num_of_threads: string;
 }
 
 function toForm(profile: ServerProfile): FormState {
@@ -32,6 +34,8 @@ function toForm(profile: ServerProfile): FormState {
     enableRpi: profile.enableRpi,
     // A stored profile can predate the dependency; never show it enabled.
     enableDiskCache: profile.enableRpi && profile.enableDiskCache,
+    retries: String(profile.retries ?? 3),
+    num_of_threads: String(profile.num_of_threads ?? 2),
   };
 }
 
@@ -99,6 +103,8 @@ export function ServersDialog({ onClose, onChanged }: ServersDialogProps) {
         defaultDirectory: form.defaultDirectory.trim() || "/",
         enableRpi: form.enableRpi,
         enableDiskCache: form.enableRpi && form.enableDiskCache,
+        retries: Math.min(20, Math.max(0, Number(form.retries) || 0)),
+        num_of_threads: Math.min(6, Math.max(1, Number(form.num_of_threads) || 1)),
       });
       await load(profile.name);
       onChanged();
@@ -259,6 +265,28 @@ export function ServersDialog({ onClose, onChanged }: ServersDialogProps) {
                     className="input font-mono"
                   />
                 </Field>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label={t("Max retries for resumable upload/download")}>
+                    <input
+                      value={form.retries}
+                      onChange={(event) => setForm({ ...form, retries: event.target.value.replace(/\D/g, "") })}
+                      inputMode="numeric"
+                      className="input w-24 font-mono"
+                    />
+                  </Field>
+                  <div>
+                    <Field label={t("Parallel download threads")}>
+                      <input
+                        value={form.num_of_threads}
+                        onChange={(event) => setForm({ ...form, num_of_threads: event.target.value.replace(/\D/g, "") })}
+                        inputMode="numeric"
+                        className="input w-24 font-mono"
+                      />
+                    </Field>
+                    <p className="mt-1 text-[11px] text-mist-500">{t("Reduce the threads if downloads fail")}</p>
+                  </div>
+                </div>
 
                 <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1">
                   <Check

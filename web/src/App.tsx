@@ -2639,9 +2639,9 @@ function UrlDialog({
   const [rpi, setRpi] = useState(() => loadUrlOptions().rpi);
   const [diskCache, setDiskCache] = useState(() => loadUrlOptions().diskCache);
   // Download-only transfer settings; empty max retries means "use the
-  // server's default". Threads defaults to 2 and is capped at 6.
+  // server's default". Threads defaults to 3 and is capped at 6.
   const [maxRetries, setMaxRetries] = useState("");
-  const [numThreads, setNumThreads] = useState("2");
+  const [numThreads, setNumThreads] = useState("3");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isInstall = mode === "install";

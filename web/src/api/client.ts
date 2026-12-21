@@ -21,6 +21,10 @@ export interface DownloadUrlOptions {
   dest: string;
   use_alldebrid: boolean;
   use_realdebrid: boolean;
+  /** Extra attempts after the first; omit to use the server's default. */
+  retries?: number;
+  /** Number of parallel worker threads; omit to use the server's default. */
+  num_of_threads?: number;
 }
 
 export class ApiError extends Error {
@@ -170,6 +174,10 @@ export interface ServerProfile {
   defaultDirectory: string;
   enableRpi: boolean;
   enableDiskCache: boolean;
+  /** Extra attempts after the first for this server's resumable transfers. */
+  retries: number;
+  /** Worker threads for this server's parallel downloads. */
+  num_of_threads: number;
   /** RemoteClient::SupportedActions() bitmask for this profile. */
   supportedActions: number;
 }
@@ -191,6 +199,9 @@ export interface ServerInput {
   defaultDirectory: string;
   enableRpi: boolean;
   enableDiskCache: boolean;
+  /** Omitted to keep the stored per-server values. */
+  retries?: number;
+  num_of_threads?: number;
 }
 
 export async function listServers(): Promise<ServerList> {
@@ -272,6 +283,8 @@ export interface Settings {
   enableBackgroundDownload: boolean;
   showActivityDialog: boolean;
   minimumBackgroundFileSize: number;
+  /** Transfers larger than this resume through a .part file (bytes). */
+  resumeFileSize: number;
   headlessMode: boolean;
   httpServerPort: number;
   compressedFilePath: string;
@@ -448,8 +461,12 @@ export interface Activity {
   itemsTotal: number;
   label: string;
   item: string;
+  /** Transient retry/resume notice for the current item; empty when none. */
+  message?: string;
   done: number;
   total: number;
+  /** Smoothed current throughput in bytes per second; 0 when not running. */
+  speed: number;
   elapsed: number;
   /** "Native" or "Web" */
   /** ACTIVITY_NATIVE = 0, ACTIVITY_WEB = 1. */
@@ -500,6 +517,22 @@ export async function remoteEdit(site: string, item: string, content: string): P
 
 export async function transferStatus(id: string): Promise<TransferState> {
   return request<TransferState>(`/__local__/transfer?id=${encodeURIComponent(id)}`);
+}
+
+/**
+ * Bytes the console already holds for a partial upload of this file, so an
+ * interrupted upload can resume instead of starting over. Best effort: 0 when
+ * the console cannot be reached or holds nothing yet.
+ */
+export async function uploadResumeSize(destination: string, filename: string): Promise<number> {
+  try {
+    const data = await request<{ size?: number }>(
+      `/__local__/uploadResumeSize?destination=${encodeURIComponent(destination)}&filename=${encodeURIComponent(filename)}`,
+    );
+    return Number(data.size) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 export function downloadFileUrl(path: string): string {

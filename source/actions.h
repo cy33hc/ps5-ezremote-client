@@ -74,6 +74,10 @@ static pthread_t ftp_keep_alive_thid;
 
 namespace Actions
 {
+    // Progress hook of the parallel downloader: called with the aggregate
+    // number of bytes landed so far, so a caller that tracks progress itself
+    // (the web server's copy jobs) can replace the activity update.
+    typedef void (*ParallelProgressFn)(void *arg, uint64_t landed);
 
     // Creates the client that matches a site's URL scheme, without connecting.
     RemoteClient *CreateRemoteClient(RemoteSettings *settings);
@@ -127,6 +131,22 @@ namespace Actions
     void MoveRemoteFiles();
     void *CopyRemoteFilesThread(void *argp);
     void CopyRemoteFiles();
+    // Resumable single-file transfers, shared by the native UI and the web
+    // server's copy jobs. Downloads land in "<dest>.part" and resume from its
+    // current size; uploads resume onto a remote "<dest>.part" when the client
+    // accepts offset writes. The client is passed in so web jobs can use their
+    // own pooled connection instead of the browsing client. retries is the
+    // source/target server's per-site transfer_retries setting.
+    int DownloadFileResumable(RemoteClient *client, const char *src, const char *dest, uint64_t total_size, int retries);
+    // Downloads total_size bytes into "<dest>.part" through the site's
+    // parallel_download_threads partitioned range streams. The part file and
+    // its ".state" sidecar survive failures and cancellations so the next run
+    // resumes per partition. settings supplies the worker count and retries;
+    // client is only used by the single-stream fallbacks. progress_fn is an
+    // optional hook for callers that track progress themselves.
+    int DownloadFileParallel(RemoteSettings *settings, RemoteClient *client, const char *src, const char *dest,
+                             uint64_t total_size, ParallelProgressFn progress_fn, void *progress_arg);
+    int UploadFileResumable(RemoteClient *client, const char *src, const char *dest, uint64_t total_size, int retries);
     int DownloadAndInstallPkg(const std::string &filename, pkg_header *header, RemoteClient *client);
     // Installs one remote .pkg the way the console does: download to a temp
     // file, stream it while installing (disk cache), or hand the URL to the

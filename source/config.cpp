@@ -45,6 +45,9 @@ PackageUrlInfo install_pkg_url;
 char favorite_urls[MAX_FAVORITE_URLS][512];
 bool auto_delete_tmp_pkg;
 int max_edit_file_size;
+int resume_file_size;
+int transfer_retries;
+int parallel_download_threads;
 bool show_hidden_files;
 char alldebrid_api_key[64];
 char realdebrid_api_key[64];
@@ -171,6 +174,25 @@ namespace CONFIG
         max_edit_file_size = ReadInt(CONFIG_GLOBAL, CONFIG_MAX_EDIT_FILE_SIZE, MAX_EDIT_FILE_SIZE);
         WriteInt(CONFIG_GLOBAL, CONFIG_MAX_EDIT_FILE_SIZE, max_edit_file_size);
 
+        resume_file_size = ReadInt(CONFIG_GLOBAL, CONFIG_RESUME_FILE_SIZE, DEFAULT_RESUME_FILE_SIZE);
+        if (resume_file_size < 0)
+            resume_file_size = DEFAULT_RESUME_FILE_SIZE;
+        WriteInt(CONFIG_GLOBAL, CONFIG_RESUME_FILE_SIZE, resume_file_size);
+
+        transfer_retries = ReadInt(CONFIG_GLOBAL, CONFIG_TRANSFER_RETRIES, DEFAULT_TRANSFER_RETRIES);
+        if (transfer_retries < 0)
+            transfer_retries = DEFAULT_TRANSFER_RETRIES;
+        else if (transfer_retries > 20)
+            transfer_retries = 20;
+        WriteInt(CONFIG_GLOBAL, CONFIG_TRANSFER_RETRIES, transfer_retries);
+
+        parallel_download_threads = ReadInt(CONFIG_GLOBAL, CONFIG_PARALLEL_DOWNLOAD_THREADS, DEFAULT_PARALLEL_DOWNLOAD_THREADS);
+        if (parallel_download_threads < 1)
+            parallel_download_threads = DEFAULT_PARALLEL_DOWNLOAD_THREADS;
+        else if (parallel_download_threads > MAX_PARALLEL_DOWNLOAD_THREADS)
+            parallel_download_threads = MAX_PARALLEL_DOWNLOAD_THREADS;
+        WriteInt(CONFIG_GLOBAL, CONFIG_PARALLEL_DOWNLOAD_THREADS, parallel_download_threads);
+
         show_hidden_files = ReadBool(CONFIG_GLOBAL, CONFIG_SHOW_HIDDEN_FILES, false);
         WriteBool(CONFIG_GLOBAL, CONFIG_SHOW_HIDDEN_FILES, show_hidden_files);
 
@@ -278,6 +300,23 @@ namespace CONFIG
             sprintf(setting.default_directory, "%s", ReadString(sites[i].c_str(), CONFIG_REMOTE_DEFAULT_DIRECTORY, "/"));
             WriteString(sites[i].c_str(), CONFIG_REMOTE_DEFAULT_DIRECTORY, setting.default_directory);
 
+            // Per-server transfer tuning. A missing key seeds from the global
+            // default, so existing configs keep the behaviour they had before
+            // the setting moved into the site section.
+            setting.transfer_retries = ReadInt(sites[i].c_str(), CONFIG_REMOTE_TRANSFER_RETRIES, transfer_retries);
+            if (setting.transfer_retries < 0)
+                setting.transfer_retries = 0;
+            else if (setting.transfer_retries > 20)
+                setting.transfer_retries = 20;
+            WriteInt(sites[i].c_str(), CONFIG_REMOTE_TRANSFER_RETRIES, setting.transfer_retries);
+
+            setting.parallel_download_threads = ReadInt(sites[i].c_str(), CONFIG_REMOTE_PARALLEL_DOWNLOAD_THREADS, parallel_download_threads);
+            if (setting.parallel_download_threads < 1)
+                setting.parallel_download_threads = 1;
+            else if (setting.parallel_download_threads > MAX_PARALLEL_DOWNLOAD_THREADS)
+                setting.parallel_download_threads = MAX_PARALLEL_DOWNLOAD_THREADS;
+            WriteInt(sites[i].c_str(), CONFIG_REMOTE_PARALLEL_DOWNLOAD_THREADS, setting.parallel_download_threads);
+
             SetClientType(&setting);
             site_settings.insert(std::make_pair(sites[i], setting));
         }
@@ -337,6 +376,8 @@ namespace CONFIG
         WriteBool(last_site, CONFIG_REMOTE_ENABLE_DISK_CACHE, remote_settings->enable_disk_cache);
         WriteString(last_site, CONFIG_REMOTE_HTTP_SERVER_TYPE, remote_settings->http_server_type);
         WriteString(last_site, CONFIG_REMOTE_DEFAULT_DIRECTORY, remote_settings->default_directory);
+        WriteInt(last_site, CONFIG_REMOTE_TRANSFER_RETRIES, remote_settings->transfer_retries);
+        WriteInt(last_site, CONFIG_REMOTE_PARALLEL_DOWNLOAD_THREADS, remote_settings->parallel_download_threads);
         WriteString(CONFIG_GLOBAL, CONFIG_LAST_SITE, last_site);
         
         WriteIniFile(CONFIG_INI_FILE);
@@ -371,6 +412,8 @@ namespace CONFIG
         WriteBool(site.c_str(), CONFIG_REMOTE_ENABLE_DISK_CACHE, setting->enable_disk_cache);
         WriteString(site.c_str(), CONFIG_REMOTE_HTTP_SERVER_TYPE, setting->http_server_type);
         WriteString(site.c_str(), CONFIG_REMOTE_DEFAULT_DIRECTORY, setting->default_directory);
+        WriteInt(site.c_str(), CONFIG_REMOTE_TRANSFER_RETRIES, setting->transfer_retries);
+        WriteInt(site.c_str(), CONFIG_REMOTE_PARALLEL_DOWNLOAD_THREADS, setting->parallel_download_threads);
 
         WriteIniFile(CONFIG_INI_FILE);
         CloseIniFile();
@@ -411,6 +454,9 @@ namespace CONFIG
         WriteString(CONFIG_HTTP_SERVER, CONFIG_HTTP_SERVER_COMPRESSED_FILE_PATH, compressed_file_path);
         WriteBool(CONFIG_GLOBAL, CONFIG_ENABLE_BG_DOWNLOAD, enable_background_download);
         WriteLong(CONFIG_GLOBAL, CONFIG_BG_DOWNLOAD_SIZE, minimum_backgrond_file_size);
+        WriteInt(CONFIG_GLOBAL, CONFIG_RESUME_FILE_SIZE, resume_file_size);
+        WriteInt(CONFIG_GLOBAL, CONFIG_TRANSFER_RETRIES, transfer_retries);
+        WriteInt(CONFIG_GLOBAL, CONFIG_PARALLEL_DOWNLOAD_THREADS, parallel_download_threads);
         WriteBool(CONFIG_GLOBAL, CONFIG_SHOW_ACTIVITY_DIALOG, show_activity_dialog);
         WriteBool(CONFIG_GLOBAL, CONFIG_HEADLESS_MODE, headless_enabled);
 

@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
@@ -805,7 +806,7 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 {
 	int l, c;
 	char *dbuf;
-	FILE *local = NULL;
+	int local = -1;
 	ftphandle *nData;
 
 	if (localfile.length() != 0)
@@ -839,28 +840,43 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 		if (mode == FtpClient::image)
 			ac[1] = 'b';
 
-		local = fopen(localfile.c_str(), ac);
-		if (local == NULL)
+		int flags = 0;
+		switch (ac[0])
+		{
+		case 'w':
+			flags = O_WRONLY | O_CREAT | O_TRUNC;
+			break;
+		case 'a':
+			flags = O_WRONLY | O_CREAT | O_APPEND;
+			break;
+		default:
+			flags = O_RDONLY;
+			break;
+		}
+
+		local = open(localfile.c_str(), flags, 0666);
+		if (local == -1)
 		{
 			strncpy(nControl->response, strerror(errno), sizeof(nControl->response));
 			return 0;
 		}
 		if (type == FtpClient::filewriteappend)
-			fseek(local, mp_ftphandle->offset, SEEK_SET);
+			lseek(local, (off_t)mp_ftphandle->offset, SEEK_SET);
 	}
-	if (local == NULL)
-		local = ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend)) ? stdin : stdout;
+	if (local == -1)
+		// no local file: read from stdin, write to stdout
+		local = ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend)) ? 0 : 1;
 	if (!FtpAccess(path, type, mode, nControl, &nData))
 	{
 		if (localfile.length() != 0)
-			fclose(local);
+			close(local);
 		return 0;
 	}
 
 	dbuf = static_cast<char *>(malloc(FTP_CLIENT_BUFSIZ));
 	if ((type == FtpClient::filewrite) || (type == FtpClient::filewriteappend))
 	{
-		while ((l = fread(dbuf, 1, FTP_CLIENT_BUFSIZ, local)) > 0)
+		while ((l = read(local, dbuf, FTP_CLIENT_BUFSIZ)) > 0)
 		{
 			// Cancel closes the data connection instead of finishing the file.
 			if (Activities::Stopped())
@@ -877,16 +893,15 @@ int FtpClient::FtpXfer(const std::string &localfile, const std::string &path, ft
 		{
 			if (Activities::Stopped())
 				break;
-			if (fwrite(dbuf, 1, l, local) <= 0)
+			if (write(local, dbuf, l) <= 0)
 			{
 				break;
 			}
 		}
 	}
 	free(dbuf);
-	fflush(local);
 	if (localfile.length() != 0)
-		fclose(local);
+		close(local);
 	return FtpClose(nData);
 }
 
@@ -1415,7 +1430,60 @@ int FtpClient::GetRange(const std::string &path, void *buffer, uint64_t size, ui
 	FtpClose(nData);
 	mp_ftphandle->offset = 0;
 
-	return 1;
+	// A short transfer means the data connection ended early (or a cancel
+	// shut it down): report failure so callers do not consume the partial
+	// buffer as if it were the whole range.
+	return remaining == 0 ? 1 : 0;
+}
+
+int FtpClient::GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb)
+{
+	if (size == 0)
+		return 1;
+
+	// One data connection for the whole range: REST to the offset, then
+	// stream the response through the callback instead of buffering it.
+	ftphandle *nData;
+	mp_ftphandle->offset = offset;
+	if (!FtpAccess(path, FtpClient::fileread, FtpClient::transfermode::image, mp_ftphandle, &nData))
+	{
+		mp_ftphandle->offset = 0;
+		return 0;
+	}
+
+	char buf[8192];
+	int l;
+	uint64_t remaining = size;
+	int ret = 1;
+	while (remaining > 0 && (l = FtpRead(buf, (int)sizeof(buf), nData)) > 0)
+	{
+		if (Activities::Stopped())
+		{
+			ret = 0;
+			break;
+		}
+
+		uint64_t take = MIN((uint64_t)l, remaining);
+		if (cb(ctx, buf, take) != (int)take)
+		{
+			ret = 0; // the consumer aborted the transfer
+			break;
+		}
+		remaining -= take;
+		// recv() can return a block that crosses the end of the requested
+		// range; those extra bytes belong to the next range and are discarded
+		// when the data connection is closed. That forced close makes the
+		// server reply with 425/426 ("transfer aborted") - expected, and
+		// FtpClose() consumes that reply. It is not a download failure.
+	}
+
+	FtpClose(nData);
+	mp_ftphandle->offset = 0;
+
+	if (remaining > 0)
+		ret = 0; // short read: the range was not fully delivered
+
+	return ret;
 }
 
 /*
@@ -1835,6 +1903,18 @@ long FtpClient::GetIdleTime()
 ClientType FtpClient::clientType()
 {
 	return CLIENT_TYPE_FTP;
+}
+
+bool FtpClient::SupportsRange(const std::string &path)
+{
+	// FTP restarts a transfer with REST, so downloads can resume.
+	return true;
+}
+
+bool FtpClient::SupportsResumeUpload(const std::string &path)
+{
+	// FTP restarts an upload with REST + STOR, so uploads can resume.
+	return true;
 }
 
 uint32_t FtpClient::SupportedActions()

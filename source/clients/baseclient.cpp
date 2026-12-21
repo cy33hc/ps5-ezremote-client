@@ -4,6 +4,7 @@
 #include "clients/remote_client.h"
 #include "clients/baseclient.h"
 #include "config.h"
+#include "fs.h"
 #include "lang.h"
 #include "split_file.h"
 #include "util.h"
@@ -15,6 +16,20 @@ using httplib::DataSink;
 
 struct BufferPtr {
     char *buffer;
+};
+
+// State of one GetRangeStream run, carried through the curl write callback.
+struct RangeStreamState
+{
+    BaseClient *owner;
+    RangeStreamCallback cb;
+    void *ctx;
+    uint64_t offset;
+    uint64_t size;
+    uint64_t received;
+    bool headers_checked; // the range is verified on the first body byte only
+    bool can_serve;
+    CHTTPClient::HttpResponse *response; // headers land here before the body
 };
 
 BaseClient::BaseClient(){};
@@ -160,6 +175,7 @@ int BaseClient::Size(const std::string &path, uint64_t *size)
 
     std::string encoded_url = BuildUrl(path);
     client->SetProgressFnCallback(nullptr, NothingCallback);
+    range_supported = false;
     if (client->Head(encoded_url, headers, res))
     {
         if (HTTP_SUCCESS(res.iCode))
@@ -167,6 +183,11 @@ int BaseClient::Size(const std::string &path, uint64_t *size)
             std::string content_length = res.mapHeadersLowercase["content-length"];
             if (content_length.length() > 0)
                 *size = atoll(content_length.c_str());
+
+            std::string accept_ranges = res.mapHeadersLowercase["accept-ranges"];
+            if (accept_ranges.find("bytes") != std::string::npos)
+                range_supported = true;
+
             return 1;
         }
         else // Server doesn't support HEAD request. Try get range with 0 bytes and grab size from the response header 
@@ -185,6 +206,9 @@ int BaseClient::Size(const std::string &path, uint64_t *size)
                     if (range_parts.size() == 2)
                     {
                         *size = atoll(range_parts[1].c_str());
+                        // A Content-Range reply means the server honours
+                        // Range requests, so downloads can resume.
+                        range_supported = true;
                         return 1;
                     }
                 }
@@ -195,6 +219,136 @@ int BaseClient::Size(const std::string &path, uint64_t *size)
     {
         sprintf(this->response, "%s", res.errMessage.c_str());
     }
+    return 0;
+}
+
+bool BaseClient::SupportsRange(const std::string &path)
+{
+    // Filled in by Size(), which the resumable download path calls first.
+    return range_supported;
+}
+
+// Aborts the transfer as soon as the first body byte arrives; the response
+// headers are already captured by then, which is all the probe needs.
+static size_t RangeProbeCallback(void *pCurlData, size_t usBlockCount, size_t usBlockSize, void *pUserData)
+{
+    (void) pCurlData;
+    (void) usBlockCount;
+    (void) usBlockSize;
+    (void) pUserData;
+    return 0;
+}
+
+bool BaseClient::RangeProbe(const std::string &path, uint64_t offset)
+{
+    CHTTPClient::HeadersMap headers;
+    CHTTPClient::HttpResponse res;
+
+    headers["Range"] = "bytes=" + std::to_string(offset) + "-" + std::to_string(offset);
+
+    std::string encoded_url = BuildUrl(path);
+    client->SetProgressFnCallback(nullptr, NothingCallback);
+    // The callback aborts the body, so the call reports failure even when the
+    // server answered correctly; the Content-Range header decides.
+    client->Get(encoded_url, headers, res, (void *) &RangeProbeCallback, nullptr);
+
+    std::string content_range = res.mapHeadersLowercase["content-range"];
+    std::vector<std::string> range_parts = Util::Split(content_range, "/");
+    if (range_parts.size() != 2)
+        return false;
+
+    // "bytes <start>-<end>/<total>" must start exactly at the resume offset.
+    std::vector<std::string> spec = Util::Split(range_parts[0], " ");
+    if (spec.size() != 2)
+        return false;
+
+    unsigned long long start = atoll(spec[1].c_str());
+    return start == offset;
+}
+
+// Write callback of GetRangeStream. The response headers are captured by curl
+// before the first body byte arrives, so the range can be verified here: a
+// 206 answer must start exactly at the requested offset, and a non-zero
+// offset cannot be served from an answer that ignores the Range header.
+// Each block is clipped to the requested range and forwarded to the caller's
+// callback; returning fewer bytes than offered aborts the transfer, which is
+// also how backpressure and cancellation reach curl.
+size_t BaseClient::RangeStreamWriteCallback(void *pCurlData, size_t usBlockCount, size_t usBlockSize, void *pUserData)
+{
+    RangeStreamState *state = (RangeStreamState *)pUserData;
+    const char *src = (const char *)pCurlData;
+    uint64_t block = (uint64_t)usBlockCount * usBlockSize;
+
+    if (!state->headers_checked)
+    {
+        state->headers_checked = true;
+
+        std::string content_range = state->response->mapHeadersLowercase["content-range"];
+        unsigned long long start = 0, end = 0;
+        bool has_range = (sscanf(content_range.c_str(), "bytes %llu-%llu", &start, &end) == 2);
+        if (has_range && start != state->offset)
+            state->can_serve = false;
+        else if (!has_range && state->offset != 0)
+            state->can_serve = false;
+    }
+
+    if (!state->can_serve || Activities::Stopped() || state->owner->IsCancelled())
+        return 0;
+
+    // Clip to the requested range: a server that overruns it must not push
+    // bytes past the end into the callback.
+    uint64_t take = MIN(block, state->size - state->received);
+    if (take == 0)
+        return 0;
+
+    if (state->cb(state->ctx, src, take) != (int)take)
+        return 0; // the consumer aborted the transfer
+
+    state->received += take;
+    state->owner->AddTransferredBytes(take);
+    return (size_t)take;
+}
+
+int BaseClient::GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb)
+{
+    if (size == 0)
+        return 1;
+
+    RangeStreamState state;
+    state.owner = this;
+    state.cb = cb;
+    state.ctx = ctx;
+    state.offset = offset;
+    state.size = size;
+    state.received = 0;
+    state.headers_checked = false;
+    state.can_serve = true;
+
+    char range_header[64];
+    snprintf(range_header, sizeof(range_header), "bytes=%llu-%llu",
+             (unsigned long long)offset, (unsigned long long)(offset + size - 1));
+    CHTTPClient::HeadersMap headers;
+    headers["Range"] = range_header;
+
+    CHTTPClient::HttpResponse res;
+    state.response = &res;
+
+    /* One streaming request for the whole range: each received block is
+     * forwarded to the callback as it arrives, so a large range is never
+     * buffered in memory. Blocking inside the callback throttles the
+     * connection instead (backpressure). */
+    std::string encoded_url = BuildUrl(path);
+    client->Get(encoded_url, headers, res, (void *)RangeStreamWriteCallback, &state);
+
+    if (state.received == size)
+        return 1;
+
+    if (res.iCode > 0)
+        sprintf(this->response, "%d - %s", res.iCode, lang_strings[STR_FAIL_DOWNLOAD_MSG]);
+    else if (res.errMessage.length() > 0)
+        sprintf(this->response, "%s", res.errMessage.c_str());
+    else
+        sprintf(this->response, "%s", lang_strings[STR_FAIL_DOWNLOAD_MSG]);
     return 0;
 }
 
@@ -214,9 +368,26 @@ int BaseClient::Get(const std::string &outputfile, const std::string &path, uint
     }
     SetTotalBytes(transfer_total);
 
+    // Resuming appends to the existing .part file and asks for the tail with
+    // a Range request.
+    if (offset > 0)
+    {
+        if (RangeProbe(path, offset))
+        {
+            SetTransferredBytes(offset);
+        }
+        else
+        {
+            // The server ignored the range or the file changed; start over
+            // rather than append a duplicated prefix to the .part file.
+            FS::Rm(outputfile);
+            offset = 0;
+        }
+    }
+
     client->SetProgressFnCallback(this, DownloadProgressCallback);
     std::string encoded_url = BuildUrl(path);
-    if (client->DownloadFile(outputfile, encoded_url, status))
+    if (client->DownloadFile(outputfile, encoded_url, status, offset))
     {
         return 1;
     }

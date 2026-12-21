@@ -300,10 +300,16 @@ int SFTPClient::Get(const std::string &outputfile, const std::string &path, uint
         return 0;
     }
 
-    FILE *out = FS::Create(outputfile);
-    if (out == NULL)
+    // Resuming continues the remote read at the offset and appends to the
+    // existing .part file instead of starting a new one.
+    if (offset > 0)
+        libssh2_sftp_seek64(sftp_handle, offset);
+
+    int out = offset > 0 ? FS::Append(outputfile) : FS::Create(outputfile);
+    if (out < 0)
     {
         sprintf(response, "%s", lang_strings[STR_FAILED]);
+        libssh2_sftp_close(sftp_handle);
         return 0;
     }
 
@@ -311,6 +317,8 @@ int SFTPClient::Get(const std::string &outputfile, const std::string &path, uint
     int rc, count = 0;
     ResetTransferredBytes();
     prev_tick = Util::GetTick();
+    if (offset > 0)
+        SetTransferredBytes(offset);
 
     do
     {
@@ -470,8 +478,62 @@ int SFTPClient::GetRange(void *fp, void *buffer, uint64_t size, uint64_t offset)
 
 	if (total != size)
 		return 0;
-	
+
     return 1;
+}
+
+int SFTPClient::GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb)
+{
+    if (size == 0)
+        return 1;
+
+    // One open handle for the whole range, read sequentially, instead of
+    // re-querying the size and reopening the file for every block.
+    LIBSSH2_SFTP_HANDLE *sftp_handle = libssh2_sftp_open(sftp_session, path.c_str(), LIBSSH2_FXF_READ, 0);
+    if (!sftp_handle)
+    {
+        sprintf(response, "Unable to open file with SFTP: %ld", libssh2_sftp_last_error(sftp_session));
+        return 0;
+    }
+
+    libssh2_sftp_seek64(sftp_handle, offset);
+
+    char *buff = (char *)malloc(FTP_CLIENT_BUFSIZ);
+    if (buff == nullptr)
+    {
+        libssh2_sftp_close(sftp_handle);
+        return 0;
+    }
+
+    uint64_t remaining = size;
+    int ret = 1;
+    while (remaining > 0)
+    {
+        if (Activities::Stopped())
+        {
+            ret = 0;
+            break;
+        }
+
+        uint32_t to_read = (uint32_t)MIN(remaining, (uint64_t)FTP_CLIENT_BUFSIZ);
+        int rc = libssh2_sftp_read(sftp_handle, buff, to_read);
+        if (rc <= 0)
+        {
+            ret = 0; // short read: the range was not fully delivered
+            break;
+        }
+        if (cb(ctx, buff, (uint64_t)rc) != (int)rc)
+        {
+            ret = 0; // the consumer aborted the transfer
+            break;
+        }
+        AddTransferredBytes((uint64_t)rc);
+        remaining -= (uint64_t)rc;
+    }
+
+    free(buff);
+    libssh2_sftp_close(sftp_handle);
+    return ret;
 }
 
 int SFTPClient::Put(const std::string &inputfile, const std::string &path, uint64_t offset)
@@ -479,45 +541,61 @@ int SFTPClient::Put(const std::string &inputfile, const std::string &path, uint6
     char *ptr, *buff;
     ssize_t rc;
 
-    int64_t transfer_total = FS::GetSize(inputfile);
-    if (transfer_total < 0)
+    int64_t local_size = FS::GetSize(inputfile);
+    if (local_size < 0 || offset > (uint64_t)local_size)
     {
         sprintf(response, "%s", lang_strings[STR_FAILED]);
         return 0;
     }
-    SetTotalBytes((uint64_t) transfer_total);
+    SetTotalBytes((uint64_t) local_size);
 
     // SCP streams the file without per-packet replies, so it is much faster for
     // uploads when the server accepts the legacy protocol. -1 means "not
     // supported", in which case fall through to the SFTP implementation.
     if (offset == 0)
     {
-        int scp_result = PutScp(inputfile, path, (uint64_t) transfer_total);
+        int scp_result = PutScp(inputfile, path, (uint64_t) local_size);
         if (scp_result >= 0)
             return scp_result;
     }
 
-    FILE *in = FS::OpenRead(inputfile);
-    if (in == NULL)
+    int in = FS::OpenRead(inputfile);
+    if (in < 0)
     {
         sprintf(response, "%s", lang_strings[STR_FAILED]);
         return 0;
     }
 
+    // Resuming skips the bytes the remote .part file already has and writes
+    // into it at the right offset; a fresh upload truncates so stale data
+    // cannot linger past the new end.
+    if (offset > 0)
+        FS::Seek(in, offset);
+
+    unsigned long flags = LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT;
+    if (offset == 0)
+        flags |= LIBSSH2_FXF_TRUNC;
+
     LIBSSH2_SFTP_HANDLE *sftp_handle = libssh2_sftp_open(sftp_session, path.c_str(),
-                                                         LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC,
+                                                         flags,
                                                          LIBSSH2_SFTP_S_IRUSR | LIBSSH2_SFTP_S_IWUSR |
                                                              LIBSSH2_SFTP_S_IRGRP | LIBSSH2_SFTP_S_IROTH);
 
     if (!sftp_handle)
     {
         sprintf(response, "%s", "Unable to open file with SFTP");
+        FS::Close(in);
         return 0;
     }
+
+    if (offset > 0)
+        libssh2_sftp_seek64(sftp_handle, offset);
 
     buff = (char *)malloc(FTP_CLIENT_BUFSIZ);
     ResetTransferredBytes();
     prev_tick = Util::GetTick();
+    if (offset > 0)
+        SetTransferredBytes(offset);
 
     // In blocking mode every SFTP write waits for the server's reply, which
     // caps uploads at roughly packet size / round trip. Switch to non-blocking
@@ -607,8 +685,8 @@ int SFTPClient::PutScp(const std::string &inputfile, const std::string &path, ui
         return -1;
     }
 
-    FILE *in = FS::OpenRead(inputfile);
-    if (in == NULL)
+    int in = FS::OpenRead(inputfile);
+    if (in < 0)
     {
         libssh2_channel_free(channel);
         sprintf(response, "%s", lang_strings[STR_FAILED]);
@@ -904,6 +982,18 @@ void SFTPClient::Close(void *fp)
 ClientType SFTPClient::clientType()
 {
     return CLIENT_TYPE_SFTP;
+}
+
+bool SFTPClient::SupportsRange(const std::string &path)
+{
+    // SFTP reads are offsettable natively.
+    return true;
+}
+
+bool SFTPClient::SupportsResumeUpload(const std::string &path)
+{
+    // SFTP writes can seek into an existing file.
+    return true;
 }
 
 uint32_t SFTPClient::SupportedActions()

@@ -17,7 +17,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { cachedLanguage, getLanguage, loadLanguage, observeTranslations, t, tp } from "./i18n";
 import { Toasts } from "./components/Toasts";
 import type { Toast, ToastTone } from "./components/Toasts";
-import { breadcrumbs, formatSize, isArchive, isPackage, joinPath } from "./lib/format";
+import { breadcrumbs, formatSize, formatSpeed, isArchive, isPackage, joinPath } from "./lib/format";
 
 const DEFAULT_PATH = "/data/homebrew/ezremote-client";
 const LAST_PATH_KEY = "ezrc:lastPath";
@@ -785,14 +785,34 @@ export default function App() {
 
   const uploadFiles = async (files: FileList) => {
     const chunkSize = 4 * 1024 * 1024;
+    // Extra attempts per chunk, mirroring the active site's retries
+    // setting, which is stored per server.
+    let maxRetries = 3;
+    try {
+      const servers = await api.listServers();
+      const active = servers.sites.find((site) => site.name === servers.active);
+      if (active && Number.isFinite(active.retries)) maxRetries = active.retries;
+    } catch {
+      // Keep the default.
+    }
+
     let failed = false;
     let cancelledUpload = false;
     for (const file of Array.from(files)) {
       setBusy(`Uploading ${file.name}…`);
       try {
+        // Resume from the partial file the console may already hold. The
+        // server cuts it back to the chunk boundary before appending, so a
+        // half-written chunk is replaced instead of duplicated.
+        let offsetBytes = await api.uploadResumeSize(path, file.name);
+        if (offsetBytes >= file.size) offsetBytes = 0; // a complete file is overwritten from scratch
+
         const chunks = Math.max(1, Math.ceil(file.size / chunkSize));
+        let index = Math.floor(offsetBytes / chunkSize);
         let cancelled = false;
-        for (let index = 0; index < chunks; index += 1) {
+        let attempts = 0;
+
+        while (index < chunks && !cancelled) {
           const start = index * chunkSize;
           const form = new FormData();
           form.append("destination", path);
@@ -800,21 +820,53 @@ export default function App() {
           form.append("_chunkNumber", String(index));
           form.append("_totalSize", String(file.size));
           form.append("file", file.slice(start, Math.min(start + chunkSize, file.size)), file.name);
-          const response = await fetch("/__local__/upload", { method: "POST", body: form });
-          if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`);
+
+          interface ChunkReply {
+            cancelled?: boolean;
+            result?: { success?: boolean; error?: string | null };
+          }
+          let body: ChunkReply | null = null;
+          try {
+            const response = await fetch("/__local__/upload", { method: "POST", body: form });
+            if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`);
+            body = (await response.json().catch(() => null)) as ChunkReply | null;
+          } catch (error) {
+            // The chunk may be half-written on the console. Ask where it
+            // actually stands and retry from there; the console truncates the
+            // file back to the chunk boundary, so nothing is duplicated.
+            attempts += 1;
+            if (attempts > maxRetries) throw error instanceof Error ? error : new Error("Upload failed");
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            offsetBytes = await api.uploadResumeSize(path, file.name);
+            const next = Math.floor(offsetBytes / chunkSize);
+            if (next >= chunks) break; // the console already holds the whole file
+            index = next;
+            continue;
+          }
+          attempts = 0;
 
           // The console drops the chunk once the activity is cancelled, so stop
           // sending the rest of this file (and the ones after it).
-          const body = (await response.json().catch(() => null)) as { cancelled?: boolean } | null;
           if (body?.cancelled) {
             cancelled = true;
             break;
           }
+          if (body?.result?.success === false)
+            throw new Error(body.result.error || "Upload failed");
+
+          index += 1;
         }
+
         if (cancelled) {
           cancelledUpload = true;
           break;
         }
+
+        // Verify the whole file arrived; a short file means something went
+        // wrong that the retries could not fix.
+        const finalSize = await api.uploadResumeSize(path, file.name);
+        if (finalSize !== file.size) throw new Error("Upload incomplete");
+
         notify(tp("Uploaded {name}", { name: file.name }), "success");
       } catch (error) {
         failed = true;
@@ -1533,6 +1585,8 @@ export default function App() {
                   dest: values.dest,
                   use_alldebrid: values.alldebrid,
                   use_realdebrid: values.realdebrid,
+                  retries: values.retries,
+                  num_of_threads: values.numOfThreads,
                 });
                 notify("Download queued", "success");
               });
@@ -2130,6 +2184,9 @@ function ActivitiesDialog({
                   {t(ACTIVITY_STATES[item.state] ?? item.stateName)}
                   {item.state === 3 && item.itemsTotal > 0 ? ` ${item.itemsDone}/${item.itemsTotal}` : ""}
                 </span>
+                {item.state === 0 && item.speed > 0 ? (
+                  <span className="shrink-0 font-mono text-xs text-mist-300">{formatSpeed(item.speed)}</span>
+                ) : null}
                 <span className="shrink-0 font-mono text-xs text-mist-500">{item.elapsed}s</span>
                 {item.state === 0 && item.cancellable ? (
                   item.cancelRequested ? (
@@ -2148,6 +2205,11 @@ function ActivitiesDialog({
               {item.item ? (
                 <p className="mt-1 truncate font-mono text-[11px] text-mist-500" title={item.item}>
                   {item.item}
+                </p>
+              ) : null}
+              {item.message ? (
+                <p className="mt-1 truncate text-[11px] text-amber-400" title={item.message}>
+                  {item.message}
                 </p>
               ) : null}
               {item.state === 0 && item.total > 0 ? (
@@ -2480,6 +2542,18 @@ interface UrlValues {
   realdebrid: boolean;
   diskCache: boolean;
   rpi: boolean;
+  /** Extra attempts after the first; undefined uses the server's default. */
+  retries?: number;
+  /** Number of parallel worker threads; undefined uses the server's default. */
+  numOfThreads?: number;
+}
+
+// Numeric form field value: undefined when empty or not a finite number.
+function optionalNumber(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return undefined;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? Math.trunc(value) : undefined;
 }
 
 // Windows-style copy name: "file.txt" -> "file (2).txt", "folder" -> "folder (2)".
@@ -2564,6 +2638,10 @@ function UrlDialog({
   const [debrid, setDebrid] = useState<DebridChoice>(() => loadUrlOptions().debrid);
   const [rpi, setRpi] = useState(() => loadUrlOptions().rpi);
   const [diskCache, setDiskCache] = useState(() => loadUrlOptions().diskCache);
+  // Download-only transfer settings; empty max retries means "use the
+  // server's default". Threads defaults to 2 and is capped at 6.
+  const [maxRetries, setMaxRetries] = useState("");
+  const [numThreads, setNumThreads] = useState("2");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isInstall = mode === "install";
@@ -2611,6 +2689,9 @@ function UrlDialog({
         target = joinPath(folder, name);
       }
 
+      // The Threads field caps at 6; clamp typed values to match.
+      const threads = optionalNumber(numThreads);
+
       await onSubmit({
         url: url.trim(),
         dest: target,
@@ -2618,6 +2699,8 @@ function UrlDialog({
         realdebrid: debrid === "realdebrid",
         diskCache,
         rpi,
+        retries: optionalNumber(maxRetries),
+        numOfThreads: threads === undefined ? undefined : Math.min(6, Math.max(1, threads)),
       });
       onClose();
     } catch (cause) {
@@ -2669,6 +2752,35 @@ function UrlDialog({
                 }}
                 className="input mt-1.5 font-mono text-xs"
               />
+            </div>
+          </div>
+        ) : null}
+        {!isInstall ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-mist-500">Max retries</label>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={maxRetries}
+                onChange={(event) => setMaxRetries(event.target.value)}
+                placeholder="Server default"
+                className="input mt-1.5"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-mist-500">Threads</label>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={numThreads}
+                onChange={(event) => setNumThreads(event.target.value)}
+                placeholder="Server default"
+                className="input mt-1.5"
+              />
+              <p className="mt-1 text-[11px] text-mist-500">Reduce the threads if downloads fail</p>
             </div>
           </div>
         ) : null}
@@ -2755,4 +2867,3 @@ function Checkbox({
     </label>
   );
 }
-

@@ -46,6 +46,10 @@ static bool show_ezremote_server_warning;
 
 static char txt_http_server_port[6];
 static char txt_bg_download_size[32];
+// Resume settings are edited in MB / retry counts, not raw bytes.
+static char txt_resume_file_size[16];
+static char txt_transfer_retries[16];
+static char txt_parallel_threads[8];
 
 bool is_server_started = false;
 bool ezremote_server_version_match = true;
@@ -136,6 +140,10 @@ namespace Windows
         sprintf(remote_filter, "");
         sprintf(txt_http_server_port, "%d", http_server_port);
         sprintf(txt_bg_download_size, "%lu", minimum_backgrond_file_size);
+        sprintf(txt_resume_file_size, "%d", resume_file_size / (1024 * 1024));
+        // The retry/parallelism buffers mirror the selected site's values.
+        sprintf(txt_transfer_retries, "%d", remote_settings->transfer_retries);
+        sprintf(txt_parallel_threads, "%d", remote_settings->parallel_download_threads);
         dont_prompt_overwrite = false;
         confirm_transfer_state = -1;
         dont_prompt_overwrite_cb = false;
@@ -2134,6 +2142,21 @@ namespace Windows
         return running;
     }
 
+    // "45.2 MB/s" style text for the activity dialog; the web UI formats the
+    // same raw bytes-per-second value on its own.
+    static void FormatSpeed(char *out, size_t out_size, uint64_t bytes_per_sec)
+    {
+        static const char *units[] = {"B/s", "KB/s", "MB/s", "GB/s"};
+        double value = (double) bytes_per_sec;
+        int unit = 0;
+        while (value >= 1024.0 && unit < 3)
+        {
+            value /= 1024.0;
+            unit++;
+        }
+        snprintf(out, out_size, unit == 0 ? "%.0f %s" : "%.1f %s", value, units[unit]);
+    }
+
     // Confirmation shown when the user quits while background work is running.
     void ShowQuitWarningDialog()
     {
@@ -2222,13 +2245,20 @@ namespace Windows
                     ImGui::Text("%s", Activities::KindName(item.kind));
 
                     ImGui::NextColumn();
-                    ImGui::SetColumnWidth(-1, 800);
+                    ImGui::SetColumnWidth(-1, 750);
                     ImGui::TextWrapped("%s", item.label.c_str());
                     if (!item.item.empty())
                     {
                         // The item the activity is working on right now.
                         ImGui::SetWindowFontScale(0.75f);
                         ImGui::TextDisabled("%s", item.item.c_str());
+                        ImGui::SetWindowFontScale(1.0f);
+                    }
+                    if (!item.message.empty())
+                    {
+                        // Retry/resume notice for the current item.
+                        ImGui::SetWindowFontScale(0.75f);
+                        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.0f, 1.0f), "%s", item.message.c_str());
                         ImGui::SetWindowFontScale(1.0f);
                     }
                     if (item.state == ACTIVITY_RUNNING && item.total > 0)
@@ -2271,8 +2301,18 @@ namespace Windows
                     }
 
                     ImGui::NextColumn();
-                    ImGui::SetColumnWidth(-1, 100);
+                    ImGui::SetColumnWidth(-1, 150);
                     ImGui::Text("%.0fs", ((item.finished > 0 ? item.finished : now) - item.started) / 1000000.0);
+                    if (item.state == ACTIVITY_RUNNING && item.speed > 0)
+                    {
+                        // Live throughput, e.g. "45.2 MB/s"; hidden once the
+                        // activity stops moving bytes.
+                        char speed_str[32];
+                        FormatSpeed(speed_str, sizeof(speed_str), item.speed);
+                        ImGui::SetWindowFontScale(0.75f);
+                        ImGui::TextDisabled("%s", speed_str);
+                        ImGui::SetWindowFontScale(1.0f);
+                    }
                     ImGui::NextColumn();
                     ImGui::Separator();
                 }
@@ -2315,6 +2355,13 @@ namespace Windows
     {
         if (show_settings)
         {
+            // The retry/thread fields below edit the selected server's
+            // profile, so keep the edit buffers in sync with it. The browser
+            // UI is not drawn while the IME dialog is open, so this cannot
+            // clobber input in progress.
+            sprintf(txt_transfer_retries, "%d", remote_settings->transfer_retries);
+            sprintf(txt_parallel_threads, "%d", remote_settings->parallel_download_threads);
+
             ImGuiIO &io = ImGui::GetIO();
             (void)io;
             ImGuiStyle *style = &ImGui::GetStyle();
@@ -2324,7 +2371,7 @@ namespace Windows
             ImGui::OpenPopup(lang_strings[STR_SETTINGS]);
 
             ImGui::SetNextWindowPos(ImVec2(1050, 80));
-            ImGui::SetNextWindowSizeConstraints(ImVec2(850, 80), ImVec2(850, 900), NULL, NULL);
+            ImGui::SetNextWindowSizeConstraints(ImVec2(850, 80), ImVec2(850, 1000), NULL, NULL);
             if (ImGui::BeginPopupModal(lang_strings[STR_SETTINGS], NULL, ImGuiWindowFlags_AlwaysAutoResize))
             {
                 char id[192];
@@ -2427,6 +2474,82 @@ namespace Windows
                 }
                 ImGui::PopStyleVar();
                 ImGui::Separator();
+
+                field_size = ImGui::CalcTextSize(lang_strings[STR_RESUME_FILE_SIZE]);
+                width = field_size.x + 45;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                ImGui::Text("%s", lang_strings[STR_RESUME_FILE_SIZE]);
+                ImGui::SameLine();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 1.0f));
+                sprintf(id, "%s MB##resume_file_size", txt_resume_file_size);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                if (ImGui::Button(id, ImVec2(835-width, 0)))
+                {
+                    ResetImeCallbacks();
+                    ime_single_field = txt_resume_file_size;
+                    ime_field_size = 9;
+                    ime_callback = SingleValueImeCallback;
+                    ime_after_update = AfterResumeSizeCallback;
+                    Dialog::initImeDialog(lang_strings[STR_RESUME_FILE_SIZE], txt_resume_file_size, 9, SCE_IME_TYPE_NUMBER, 1050, 80);
+                    gui_mode = GUI_MODE_IME;
+                }
+                ImGui::PopStyleVar();
+
+                // Per-server transfer tuning for the site selected in the
+                // connection panel; the values belong to that site only.
+                char server_title[96];
+                snprintf(server_title, sizeof(server_title), "%s: %s", lang_strings[STR_SERVER], display_site);
+                ImGui::TextColored(colors[ImGuiCol_ButtonHovered], "%s", server_title);
+                ImGui::Separator();
+
+                field_size = ImGui::CalcTextSize(lang_strings[STR_RETRIES]);
+                width = field_size.x + 45;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                ImGui::Text("%s", lang_strings[STR_RETRIES]);
+                ImGui::SameLine();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 1.0f));
+                sprintf(id, "%s##transfer_retries", txt_transfer_retries);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                if (ImGui::Button(id, ImVec2(835-width, 0)))
+                {
+                    ResetImeCallbacks();
+                    ime_single_field = txt_transfer_retries;
+                    ime_field_size = 3;
+                    ime_callback = SingleValueImeCallback;
+                    ime_after_update = AfterRetriesCallback;
+                    Dialog::initImeDialog(lang_strings[STR_RETRIES], txt_transfer_retries, 3, SCE_IME_TYPE_NUMBER, 1050, 80);
+                    gui_mode = GUI_MODE_IME;
+                }
+                ImGui::PopStyleVar();
+
+                field_size = ImGui::CalcTextSize(lang_strings[STR_PARALLEL_DOWNLOAD_THREADS]);
+                width = field_size.x + 45;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                ImGui::Text("%s", lang_strings[STR_PARALLEL_DOWNLOAD_THREADS]);
+                ImGui::SameLine();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 1.0f));
+                sprintf(id, "%s##parallel_download_threads", txt_parallel_threads);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15);
+                if (ImGui::Button(id, ImVec2(835-width, 0)))
+                {
+                    ResetImeCallbacks();
+                    ime_single_field = txt_parallel_threads;
+                    ime_field_size = 2;
+                    ime_callback = SingleValueImeCallback;
+                    ime_after_update = AfterParallelThreadsCallback;
+                    Dialog::initImeDialog(lang_strings[STR_PARALLEL_DOWNLOAD_THREADS], txt_parallel_threads, 2, SCE_IME_TYPE_NUMBER, 1050, 80);
+                    gui_mode = GUI_MODE_IME;
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::Text("%s", lang_strings[STR_DOWNLOAD_THREADS_TOOLTIP]);
+                    ImGui::EndTooltip();
+                }
+                ImGui::PopStyleVar();
 
                 // Web Server settings
                 ImGui::TextColored(colors[ImGuiCol_ButtonHovered], "%s", lang_strings[STR_WEB_SERVER]);
@@ -3341,6 +3464,54 @@ namespace Windows
         if (ime_result == IME_DIALOG_RESULT_FINISHED)
         {
             minimum_backgrond_file_size = atol(txt_bg_download_size);
+        }
+    }
+
+    void AfterResumeSizeCallback(int ime_result)
+    {
+        if (ime_result == IME_DIALOG_RESULT_FINISHED)
+        {
+            long mb = strtol(txt_resume_file_size, nullptr, 10);
+            if (mb < 0)
+                mb = 0;
+            if (mb > 2000)
+                mb = 2000;
+            resume_file_size = (int)(mb * 1024 * 1024);
+            // Show the clamped value so the button label stays truthful.
+            sprintf(txt_resume_file_size, "%ld", mb);
+        }
+    }
+
+    // The retry/parallelism settings are per server now; the settings dialog
+    // edits the site selected in the connection panel and saves right away.
+    void AfterRetriesCallback(int ime_result)
+    {
+        if (ime_result == IME_DIALOG_RESULT_FINISHED)
+        {
+            int retries = atoi(txt_transfer_retries);
+            if (retries < 0)
+                retries = 0;
+            if (retries > 20)
+                retries = 20;
+            remote_settings->transfer_retries = retries;
+            // Show the clamped value so the button label stays truthful.
+            sprintf(txt_transfer_retries, "%d", retries);
+            CONFIG::SaveConfig();
+        }
+    }
+    void AfterParallelThreadsCallback(int ime_result)
+    {
+        if (ime_result == IME_DIALOG_RESULT_FINISHED)
+        {
+            int threads = atoi(txt_parallel_threads);
+            if (threads < 1)
+                threads = 1;
+            if (threads > MAX_PARALLEL_DOWNLOAD_THREADS)
+                threads = MAX_PARALLEL_DOWNLOAD_THREADS;
+            remote_settings->parallel_download_threads = threads;
+            // Show the clamped value so the button label stays truthful.
+            sprintf(txt_parallel_threads, "%d", threads);
+            CONFIG::SaveConfig();
         }
     }
 

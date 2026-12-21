@@ -217,6 +217,26 @@ int GithubClient::GetRange(const std::string &path, DataSink &sink, uint64_t siz
     return m_client.GetRange(GetRedirectUrl(path), sink, size, offset);
 }
 
+int GithubClient::GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb)
+{
+    if (size == 0)
+        return 1;
+
+    if (!ParseReleases())
+        return 0;
+
+    std::vector<std::string> path_parts = Util::Split(path, "/");
+
+    if (path_parts.size() != 2)
+    {
+        return 0;
+    }
+
+    // Release assets live behind their own redirect-resolved URLs, not under
+    // the base path, so stream through the asset client like GetRange does.
+    return m_client.GetRangeStream(GetRedirectUrl(path), ctx, offset, size, cb);
+}
+
 bool GithubClient::ParseReleases()
 {
     CHTTPClient::HeadersMap headers;
@@ -321,4 +341,9 @@ std::string GithubClient::GetRedirectUrl(const std::string &path)
     }
 
     return redirect_url;
+}
+bool GithubClient::SupportsRange(const std::string &path)
+{
+    // Asset downloads go through BaseClient, which honours Range requests.
+    return true;
 }

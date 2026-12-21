@@ -206,10 +206,16 @@ int NfsClient::Get(const std::string &outputfile, const std::string &ppath, uint
 		return 0;
 	}
 
-	FILE* out = FS::Create(outputfile);
-	if (out == NULL)
+	// Resuming continues the remote read at the offset and appends to the
+	// existing .part file instead of starting a new one.
+	if (offset > 0)
+		nfs_lseek(nfs, nfsfh, offset, SEEK_SET, NULL);
+
+	int out = offset > 0 ? FS::Append(outputfile) : FS::Create(outputfile);
+	if (out < 0)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
+		nfs_close(nfs, nfsfh);
 		return 0;
 	}
 
@@ -217,6 +223,8 @@ int NfsClient::Get(const std::string &outputfile, const std::string &ppath, uint
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = nfs_read(nfs, nfsfh, BUF_SIZE, buff)) > 0)
 	{
 		if (count < 0)
@@ -372,8 +380,67 @@ int NfsClient::GetRange(void *fp, void *buffer, uint64_t size, uint64_t offset)
 
 	if (total != size)
 		return 0;
-		
+
 	return 1;
+}
+
+int NfsClient::GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb)
+{
+	if (size == 0)
+		return 1;
+
+	// One open handle for the whole range, read sequentially, instead of
+	// reopening the file for every block.
+	struct nfsfh *nfsfh = nullptr;
+	if (nfs_open(nfs, path.c_str(), 0400, &nfsfh) != 0)
+	{
+		sprintf(response, "%s", nfs_get_error(nfs));
+		return 0;
+	}
+
+	if (nfs_lseek(nfs, nfsfh, offset, SEEK_SET, NULL) != 0)
+	{
+		sprintf(response, "%s", nfs_get_error(nfs));
+		nfs_close(nfs, nfsfh);
+		return 0;
+	}
+
+	void *buff = malloc(BUF_SIZE);
+	if (buff == nullptr)
+	{
+		nfs_close(nfs, nfsfh);
+		return 0;
+	}
+
+	uint64_t remaining = size;
+	int ret = 1;
+	while (remaining > 0)
+	{
+		if (Activities::Stopped())
+		{
+			ret = 0;
+			break;
+		}
+
+		uint32_t to_read = (uint32_t)std::min<uint64_t>(remaining, (uint64_t)BUF_SIZE);
+		int count = nfs_read(nfs, nfsfh, to_read, buff);
+		if (count <= 0)
+		{
+			ret = 0; // short read: the range was not fully delivered
+			break;
+		}
+		if (cb(ctx, buff, (uint64_t)count) != (int)count)
+		{
+			ret = 0; // the consumer aborted the transfer
+			break;
+		}
+		AddTransferredBytes((uint64_t)count);
+		remaining -= (uint64_t)count;
+	}
+
+	free(buff);
+	nfs_close(nfs, nfsfh);
+	return ret;
 }
 
 int NfsClient::Copy(const std::string &ffrom, const std::string &tto)
@@ -407,16 +474,16 @@ bool NfsClient::FileExists(const std::string &ppath)
  */
 int NfsClient::Put(const std::string &inputfile, const std::string &ppath, uint64_t offset)
 {
-	int64_t transfer_total = FS::GetSize(inputfile);
-	if (transfer_total < 0)
+	int64_t local_size = FS::GetSize(inputfile);
+	if (local_size < 0 || offset > (uint64_t)local_size)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
 		return 0;
 	}
-	SetTotalBytes((uint64_t) transfer_total);
+	SetTotalBytes((uint64_t) local_size);
 
-	FILE* in = FS::OpenRead(inputfile);
-	if (in == NULL)
+	int in = FS::OpenRead(inputfile);
+	if (in < 0)
 	{
 		sprintf(response, "%s", lang_strings[STR_FAILED]);
 		return 0;
@@ -434,13 +501,24 @@ int NfsClient::Put(const std::string &inputfile, const std::string &ppath, uint6
 	if (ret != 0)
 	{
 		sprintf(response, "%s", nfs_get_error(nfs));
+		FS::Close(in);
 		return 0;
+	}
+
+	// Resuming skips the bytes the remote .part file already has and writes
+	// into it at the right offset.
+	if (offset > 0)
+	{
+		FS::Seek(in, offset);
+		nfs_lseek(nfs, nfsfh, offset, SEEK_SET, NULL);
 	}
 
 	void* buff = malloc(BUF_SIZE);
 	int count = 0;
 	ResetTransferredBytes();
 	prev_tick = Util::GetTick();
+	if (offset > 0)
+		SetTransferredBytes(offset);
 	while (!Activities::Stopped() && (count = FS::Read(in, buff, BUF_SIZE)) != 0)
 	{
 		if (count < 0)
@@ -627,6 +705,18 @@ void NfsClient::Cancel()
 ClientType NfsClient::clientType()
 {
 	return CLIENT_TYPE_NFS;
+}
+
+bool NfsClient::SupportsRange(const std::string &path)
+{
+	// NFS reads are offsettable natively.
+	return true;
+}
+
+bool NfsClient::SupportsResumeUpload(const std::string &path)
+{
+	// NFS writes can seek into an existing file.
+	return true;
 }
 
 uint32_t NfsClient::SupportedActions()

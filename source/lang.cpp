@@ -1,6 +1,9 @@
 // #include <orbis/SystemService.h>
 #include "string.h"
 #include "stdio.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
 #include "config.h"
 #include "util.h"
 #include "lang.h"
@@ -207,6 +210,13 @@ char lang_strings[LANG_STRINGS_NUM][LANG_STR_SIZE] = {
 	"Use only from a web browser (no console screen)",																								  // STR_HEADLESS_MODE
 	"ezRemote Client started in web browser mode",																								  // STR_HEADLESS_STARTED_MSG
 	"ezRemote Client is closing",																								  // STR_CLOSING_MSG
+	"Resume upload/download file size (MB)",																								  // STR_RESUME_FILE_SIZE
+	"Max retries for resumable upload/download",																								  // STR_RETRIES
+	"Retrying",																								  // STR_RETRYING
+	"Resuming previous download",																								  // STR_RESUMING_DOWNLOAD
+	"Parallel download threads",																								  // STR_PARALLEL_DOWNLOAD_THREADS
+	"Reduce the threads if downloads fail",																  // STR_DOWNLOAD_THREADS_TOOLTIP
+	"Pending",																								  // STR_PENDING
 };
 
 bool needs_extended_font = false;
@@ -322,29 +332,68 @@ namespace Lang
 			}
 		} */
 
-		FILE *config = fopen(langFile, "r");
-		if (config)
+		int config = open(langFile, O_RDONLY);
+		if (config != -1)
 		{
-			while (EOF != fscanf(config, "%[^=]=%[^\n]\n", identifier, buffer))
+			/* Read the whole file, then parse "key=value" lines like fscanf() did */
+			off_t file_size = lseek(config, 0, SEEK_END);
+			lseek(config, 0, SEEK_SET);
+			char *data = (char *)malloc((size_t)file_size + 1);
+			if (data != NULL)
 			{
-				for (int i = 0; i < LANG_STRINGS_NUM; i++)
+				off_t bytes_read = 0;
+				while (bytes_read < file_size)
 				{
-					if (strcmp(lang_identifiers[i], identifier) == 0)
+					off_t n = read(config, data + bytes_read, (size_t)(file_size - bytes_read));
+					if (n <= 0)
 					{
-						char *newline = nullptr, *p = buffer;
-						while ((newline = strstr(p, "\\n")) != NULL)
-						{
-							newline[0] = '\n';
-							int len = strlen(&newline[2]);
-							memmove(&newline[1], &newline[2], len);
-							newline[len + 1] = 0;
-							p++;
-						}
-						strcpy(lang_strings[i], buffer);
+						break;
 					}
+					bytes_read += n;
 				}
+				data[bytes_read] = 0;
+
+				char *line = data;
+				while (*line != 0)
+				{
+					char *eq = strchr(line, '=');
+					if (eq == NULL)
+						break;
+					*eq = 0;
+					char *value = eq + 1;
+					char *nl = strchr(value, '\n');
+					if (nl != NULL)
+						*nl = 0;
+
+					if (line[0] != 0 && value[0] != 0)
+					{
+						snprintf(identifier, sizeof(identifier), "%s", line);
+						snprintf(buffer, sizeof(buffer), "%s", value);
+						for (int i = 0; i < LANG_STRINGS_NUM; i++)
+						{
+							if (strcmp(lang_identifiers[i], identifier) == 0)
+							{
+								char *newline = nullptr, *p = buffer;
+								while ((newline = strstr(p, "\\n")) != NULL)
+								{
+									newline[0] = '\n';
+									int len = strlen(&newline[2]);
+									memmove(&newline[1], &newline[2], len);
+									newline[len + 1] = 0;
+									p++;
+								}
+								strcpy(lang_strings[i], buffer);
+							}
+						}
+					}
+
+					if (nl == NULL)
+						break;
+					line = nl + 1;
+				}
+				free(data);
 			}
-			fclose(config);
+			close(config);
 		}
 
 		char buf[12];

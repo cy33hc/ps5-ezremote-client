@@ -19,6 +19,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
   const [allDebrid, setAllDebrid] = useState("");
   const [realDebrid, setRealDebrid] = useState("");
   const [minSizeMb, setMinSizeMb] = useState("0");
+  const [resumeSizeMb, setResumeSizeMb] = useState("100");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [webPassword, setWebPassword] = useState("");
@@ -33,6 +34,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
         if (cancelled) return;
         setSettings(data);
         setMinSizeMb(String(Math.round(data.minimumBackgroundFileSize / MB)));
+        setResumeSizeMb(String(Math.round(data.resumeFileSize / MB)));
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : "Cannot load settings");
@@ -64,6 +66,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
         enableBackgroundDownload: settings.enableBackgroundDownload,
         showActivityDialog: settings.showActivityDialog,
         minimumBackgroundFileSize: Math.max(0, Number(minSizeMb) || 0) * MB,
+        resumeFileSize: Math.min(2000, Math.max(0, Number(resumeSizeMb) || 0)) * MB,
         headlessMode: settings.headlessMode,
         httpServerPort: settings.httpServerPort,
         compressedFilePath: settings.compressedFilePath,
@@ -150,6 +153,17 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
                 className="input w-32 font-mono"
               />
             </Field>
+            <Field label="Resume upload/download file size (MB)">
+              <input
+                value={resumeSizeMb}
+                onChange={(event) => setResumeSizeMb(event.target.value.replace(/\D/g, ""))}
+                inputMode="numeric"
+                className="input w-32 font-mono"
+              />
+            </Field>
+            <p className="text-[11px] text-mist-500">
+              Max retries and parallel download threads are configured per server in the servers dialog.
+            </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={`${t("AllDebrid API key")}${settings.hasAllDebridKey ? ` ${t("(stored)")}` : ""}`}>
                 <input

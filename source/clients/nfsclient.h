@@ -27,6 +27,7 @@ public:
 	int GetRange(const std::string &path, DataSink &sink, uint64_t size, uint64_t offset);
 	int GetRange(void *fp, void *buffer, uint64_t size, uint64_t offset);
 	int GetRange(void *fp, DataSink &sink, uint64_t size, uint64_t offset);
+	int GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb);
 	int Put(const std::string &inputfile, const std::string &path, uint64_t offset=0);
 	int Rename(const std::string &src, const std::string &dst);
 	int Delete(const std::string &path);
@@ -45,6 +46,8 @@ public:
 	int Head(const std::string &path, void *buffer, uint64_t len);
 	ClientType clientType();
 	uint32_t SupportedActions();
+	bool SupportsRange(const std::string &path);
+	bool SupportsResumeUpload(const std::string &path);
 
 private:
 	int _Rmdir(const std::string &ppath);

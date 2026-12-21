@@ -192,8 +192,8 @@ namespace INSTALLER
 		uint64_t entry_table_size = entry_count * sizeof(pkg_table_entry);
 		void *entry_table_data = malloc(entry_table_size);
 
-		FILE *fd = FS::OpenRead(path);
-		if (fd == NULL)
+		int fd = FS::OpenRead(path);
+		if (fd < 0)
 		{
 			free(entry_table_data);
 			return "";
@@ -389,6 +389,10 @@ namespace INSTALLER
 			data->split_file->Abort();
 		if (data->remote_client != nullptr)
 			data->remote_client->Cancel();
+		// A /split_inst provider stuck in a source range read has to abort
+		// too, or the drain waits for a stream that can never finish.
+		if (data->range_client != nullptr)
+			data->range_client->Cancel();
 	}
 
 	void *CleanArchivePkgDataThread(void *argp)
@@ -659,7 +663,7 @@ namespace INSTALLER
 		uint32_t entry_table_size = entry_count * sizeof(pkg_table_entry);
 		void *entry_table_data = malloc(entry_table_size);
 
-		FILE *fd = FS::OpenRead(path);
+		int fd = FS::OpenRead(path);
 		FS::Seek(fd, entry_table_offset);
 		FS::Read(fd, entry_table_data, entry_table_size);
 
@@ -707,7 +711,7 @@ namespace INSTALLER
 		if (param_sfo_offset > 0 && param_sfo_size > 0)
 		{
 			param_sfo_data = malloc(param_sfo_size);
-			FILE *out = FS::Create(sfo_path);
+			int out = FS::Create(sfo_path);
 			FS::Seek(fd, param_sfo_offset);
 			FS::Read(fd, param_sfo_data, param_sfo_size);
 			FS::Write(out, param_sfo_data, param_sfo_size);
@@ -718,7 +722,7 @@ namespace INSTALLER
 		if (icon0_png_offset > 0 && icon0_png_size > 0)
 		{
 			icon0_png_data = malloc(icon0_png_size);
-			FILE *out = FS::Create(icon_path);
+			int out = FS::Create(icon_path);
 			FS::Seek(fd, icon0_png_offset);
 			FS::Read(fd, icon0_png_data, icon0_png_size);
 			FS::Write(out, icon0_png_data, icon0_png_size);
@@ -729,7 +733,7 @@ namespace INSTALLER
 		if (param_json_offset > 0 && param_json_size > 0)
 		{
 			param_json_data = malloc(param_json_size);
-			FILE *out = FS::Create(param_json_path);
+			int out = FS::Create(param_json_path);
 			FS::Seek(fd, param_json_offset);
 			FS::Read(fd, param_json_data, param_json_size);
 			FS::Write(out, param_json_data, param_json_size);
@@ -815,7 +819,7 @@ namespace INSTALLER
 		if (param_sfo_offset > 0 && param_sfo_size > 0)
 		{
 			param_sfo_data = malloc(param_sfo_size);
-			FILE *out = FS::Create(sfo_path);
+			int out = FS::Create(sfo_path);
 			if (!client->GetRange(path, param_sfo_data, param_sfo_size, param_sfo_offset))
 			{
 				FS::Close(out);
@@ -830,7 +834,7 @@ namespace INSTALLER
 		if (icon0_png_offset > 0 && icon0_png_size > 0)
 		{
 			icon0_png_data = malloc(icon0_png_size);
-			FILE *out = FS::Create(icon_path);
+			int out = FS::Create(icon_path);
 			if (!client->GetRange(path, icon0_png_data, icon0_png_size, icon0_png_offset))
 			{
 				FS::Close(out);
@@ -845,7 +849,7 @@ namespace INSTALLER
 		if (param_json_offset > 0 && param_json_size > 0)
 		{
 			param_json_data = malloc(param_json_size);
-			FILE *out = FS::Create(param_json_path);
+			int out = FS::Create(param_json_path);
 			if (!client->GetRange(path, param_json_data, param_json_size, param_json_offset))
 			{
 				FS::Close(out);
@@ -1221,19 +1225,12 @@ namespace INSTALLER
 		}
 		ret = 1;
 	finish:
-		// Unblock first: while cancelled, the installer may still be reading,
-		// and draining cannot finish until it is told to stop.
-		if (Activities::Stopped() || pkg_data->stop_write_thread)
-			CancelSplitInstall(pkg_data);
-		else
-			pkg_data->stop_write_thread = true;
+		CancelSplitInstall(pkg_data);
+		pthread_join(pkg_data->thread, NULL);
 
 		// Drain active /split_inst streams before closing or deleting the
-		// blocks the writer is still filling.
+		// blocks they are reading.
 		RemoveSplitPkgInstallData(hash);
-
-		// The writer must be gone before the file is closed under it.
-		pthread_join(pkg_data->thread, NULL);
 		if (!pkg_data->split_file->IsClosed())
 			pkg_data->split_file->Close();
 		delete (pkg_data->split_file);

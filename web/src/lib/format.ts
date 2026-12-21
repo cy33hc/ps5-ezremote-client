@@ -16,6 +16,12 @@ export function formatSize(size: string): string {
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${UNITS[unit]}`;
 }
 
+/** Bytes per second -> "12.4 MB/s"; empty when there is no speed yet. */
+export function formatSpeed(bytesPerSecond: number): string {
+  if (!bytesPerSecond || bytesPerSecond <= 0) return "";
+  return `${formatSize(String(bytesPerSecond))}/s`;
+}
+
 /** "2025-06-14 00:57:00" -> "2025-06-14 00:57" */
 export function formatDate(date: string): string {
   if (!date) return "";

@@ -13,6 +13,7 @@ CMakeUserPresets.json
 upload.sh
 build
 .vscode
+PORT_PLAN_parallel_download.md
 # web UI build tooling
 web/node_modules
 web/.npm-cache

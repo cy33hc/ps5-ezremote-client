@@ -533,7 +533,10 @@ namespace FS
         ssize_t bytes_read = 0;
         uint64_t copied = 0;
         prev_tick = Util::GetTick();
-        const size_t buf_size = 0x10000;
+        // 1 MiB block: 16x fewer read/write pairs than the old 64 KiB one.
+        // If the copy was bound by per-operation latency this scales
+        // proportionally; if the speed is a device/path ceiling it will not.
+        const size_t buf_size = 0x100000;
         unsigned char *buf = new unsigned char[buf_size];
 
         do
@@ -547,8 +550,24 @@ namespace FS
                 return false;
             }
 
-            size_t bytes_written = write(dest, buf, bytes_read);
-            if (bytes_written != (size_t)bytes_read)
+            // Retry short writes: with a 1 MiB block a partial write is more
+            // likely than it was at 64 KiB, and aborting the whole copy over
+            // one would be wrong.
+            ssize_t bytes_written = 0;
+            while (bytes_written < bytes_read)
+            {
+                ssize_t w = write(dest, buf + bytes_written, bytes_read - bytes_written);
+                if (w < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    break;
+                }
+                if (w == 0)
+                    break;
+                bytes_written += w;
+            }
+            if (bytes_written != bytes_read)
             {
                 delete[] buf;
                 close(src);

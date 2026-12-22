@@ -269,7 +269,7 @@ namespace INSTALLER
 		tmp_client.SetCertificateFile(CACERT_FILE);
 		headers["Content-Type"] = "application/json";
 
-		std::string store_bg_install_data_url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/store_bg_install_data";
+		std::string store_bg_install_data_url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/store_bg_install_data";
 		if (tmp_client.Post(store_bg_install_data_url, headers, params_str, res))
 		{
 			if (HTTP_SUCCESS(res.iCode))
@@ -305,7 +305,7 @@ namespace INSTALLER
 		tmp_client.SetCertificateFile(CACERT_FILE);
 		headers["Content-Type"] = "application/json";
 
-		std::string store_bg_install_data_url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/store_bg_install_data";
+		std::string store_bg_install_data_url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/store_bg_install_data";
 		if (tmp_client.Post(store_bg_install_data_url, headers, params_str, res))
 		{
 			if (!HTTP_SUCCESS(res.iCode))
@@ -1457,7 +1457,7 @@ namespace INSTALLER
         tmp_client.SetCertificateFile(CACERT_FILE);
 		tmp_client.SetTimeout(1);
 
-		std::string version_url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/version";
+		std::string version_url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/version";
         if (tmp_client.Get(version_url, headers, res))
         {
 			if (HTTP_SUCCESS(res.iCode))

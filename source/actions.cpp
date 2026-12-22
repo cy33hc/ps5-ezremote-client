@@ -1902,7 +1902,7 @@ namespace Actions
 		tmp_client.SetCertificateFile(CACERT_FILE);
 		headers["Content-Type"] = "application/json";
 
-		std::string download_url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/download_url";
+		std::string download_url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/download_url";
 		if (tmp_client.Post(download_url, headers, params_str, res))
 		{
 			if (HTTP_SUCCESS(res.iCode))
@@ -3757,7 +3757,7 @@ namespace Actions
         tmp_client.SetCertificateFile(CACERT_FILE);
         tmp_client.SetTimeout(1);
 
-        tmp_client.Get("http://localhost:" + std::to_string(http_int_server_port) + "/stop", headers, res);
+        tmp_client.Get("http://127.0.0.1:" + std::to_string(http_int_server_port) + "/stop", headers, res);
     }
 
     int ClearDownloadHistory()
@@ -3770,7 +3770,7 @@ namespace Actions
         tmp_client.SetTimeout(2);
         headers["Content-Type"] = "application/json";
 
-        std::string url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/clear_download_history";
+        std::string url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/clear_download_history";
         if (tmp_client.Post(url, headers, "{}", res) && HTTP_SUCCESS(res.iCode))
         {
             bg_download_progress.clear();
@@ -3789,7 +3789,7 @@ namespace Actions
         tmp_client.SetCertificateFile(CACERT_FILE);
         tmp_client.SetTimeout(1);
 
-        if (tmp_client.Get("http://localhost:" + std::to_string(http_int_server_port) + "/get_download_state", headers, res))
+        if (tmp_client.Get("http://127.0.0.1:" + std::to_string(http_int_server_port) + "/get_download_state", headers, res))
         {
 			if (HTTP_SUCCESS(res.iCode))
 			{

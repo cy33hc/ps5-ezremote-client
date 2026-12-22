@@ -286,7 +286,7 @@ namespace Util
             "          \"actionType\": \"DeepLink\",\n"
             "          \"defaultFocus\": true,\n"
             "          \"parameters\": {\n"
-            "            \"actionUrl\": \"http://localhost:6701/download_status.html\"\n"
+            "            \"actionUrl\": \"http://127.0.0.1:6701/download_status.html\"\n"
             "          }\n"
             "        }\n"
             "      ]\n"

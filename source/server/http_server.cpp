@@ -740,7 +740,7 @@ namespace HttpServer
         tmp_client.SetCertificateFile(CACERT_FILE);
         headers["Content-Type"] = "application/json";
 
-        std::string url = "http://localhost:" + std::to_string(http_int_server_port) + "/download_url";
+        std::string url = "http://127.0.0.1:" + std::to_string(http_int_server_port) + "/download_url";
         return tmp_client.Post(url, headers, body, res) && HTTP_SUCCESS(res.iCode);
     }
 
@@ -2069,7 +2069,7 @@ namespace HttpServer
             tmp_client.SetTimeout(1);
 
             std::string version;
-            std::string url = "http://localhost:" + std::to_string(http_int_server_port) + "/version";
+            std::string url = "http://127.0.0.1:" + std::to_string(http_int_server_port) + "/version";
             if (tmp_client.Get(url, headers, http_res) && HTTP_SUCCESS(http_res.iCode))
                 version.assign(http_res.strBody.begin(), http_res.strBody.end());
 
@@ -2203,7 +2203,7 @@ namespace HttpServer
             tmp_client.SetCertificateFile(CACERT_FILE);
             tmp_client.SetTimeout(1);
 
-            std::string url = "http://localhost:" + std::to_string(http_int_server_port) + "/get_download_state";
+            std::string url = "http://127.0.0.1:" + std::to_string(http_int_server_port) + "/get_download_state";
             if (tmp_client.Get(url, headers, http_res) && HTTP_SUCCESS(http_res.iCode))
             {
                 std::string body(http_res.strBody.begin(), http_res.strBody.end());
@@ -2247,7 +2247,7 @@ namespace HttpServer
 
             headers["Content-Type"] = "application/json";
 
-            std::string url = "http://localhost:" + std::to_string(http_int_server_port) + "/clear_download_history";
+            std::string url = "http://127.0.0.1:" + std::to_string(http_int_server_port) + "/clear_download_history";
             if (tmp_client.Post(url, headers, "{}", http_res) && HTTP_SUCCESS(http_res.iCode))
             {
                 success(res);
@@ -4208,7 +4208,7 @@ namespace HttpServer
             std::string post_data = std::string("code=") + auth_code +
                                                 "&client_id=" + gg_app.client_id +
                                                 "&client_secret=" + gg_app.client_secret +
-                                                "&redirect_uri=http%3A//localhost%3A" + std::to_string(http_server_port) + "/google_auth"
+                                                "&redirect_uri=http%3A//127.0.0.1%3A" + std::to_string(http_server_port) + "/google_auth"
                                                 "&grant_type=authorization_code";
                             
             if (auto result = client.Post(url, post_data.c_str(), post_data.length(),  "application/x-www-form-urlencoded"))
@@ -4689,7 +4689,7 @@ namespace HttpServer
             tmp_client.SetCertificateFile(CACERT_FILE);
             headers["Content-Type"] = "application/json";
 
-            std::string download_req_url = std::string("http://localhost:") + std::to_string(http_int_server_port) + "/download_url";
+            std::string download_req_url = std::string("http://127.0.0.1:") + std::to_string(http_int_server_port) + "/download_url";
             if (tmp_client.Post(download_req_url, headers, params_str, resp))
             {
                 if (HTTP_SUCCESS(resp.iCode))

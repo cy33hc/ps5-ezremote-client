@@ -660,10 +660,11 @@ elfldr_rfork_entry(void* ctx) {
 pid_t
 elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
              char** envp) {
-  uint8_t int3instr = 0xcc;
+  intptr_t libkernel_entry;
+  off_t need_reloc_offset;
+  intptr_t eboot_entry;
+  off_t main_offset;
   struct kevent evt;
-  intptr_t brkpoint;
-  uint8_t orginstr;
   void *stack;
   pid_t pid;
   int kq;
@@ -708,10 +709,32 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
   elfldr_raise_privileges(pid);
 
   // The proc is now in the STOP state, with the instruction pointer pointing
-  // at the libkernel entry. Let the kernel assign process parameters accessed
-  // via sceKernelGetProcParam()
-  if(pt_syscall(pid, 599)) {
-    puts("sys_dynlib_process_needed_and_relocate failed");
+  // at the libkernel entry.
+
+  if(!(libkernel_entry=kernel_dynlib_entry_addr(pid, 1))) {
+    puts("kernel_dynlib_entry_addr failed");
+    pt_detach(pid, SIGKILL);
+    return -1;
+  }
+
+  if(!(eboot_entry=kernel_dynlib_entry_addr(pid, 0))) {
+    puts("kernel_dynlib_entry_addr failed");
+    pt_detach(pid, SIGKILL);
+    return -1;
+  }
+
+  if(kernel_get_fw_version() < 0x14000000) {
+    need_reloc_offset = 15;
+    main_offset = 58;
+  } else {
+    need_reloc_offset = 15;
+    main_offset = 63;
+  }
+
+  // Continue execution until just after libkernel makes the syscall
+  // sys_dynlib_process_needed_and_relocate.
+  if(pt_breakat(pid, libkernel_entry + need_reloc_offset)) {
+    perror("pt_breakat");
     pt_detach(pid, SIGKILL);
     return -1;
   }
@@ -719,44 +742,9 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
   // Allow libc to allocate arbitrary amount of memory.
   elfldr_set_heap_size(pid, -1);
 
-  //Insert a breakpoint at the eboot entry.
-  if(!(brkpoint=kernel_dynlib_entry_addr(pid, 0))) {
-    puts("kernel_dynlib_entry_addr failed");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-  brkpoint += 58;// offset to invocation of main()
-
-  if(kernel_mprotect(pid, brkpoint, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC)) {
-    puts("kernel_mprotect failed");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-
-  if(pt_copyout(pid, brkpoint, &orginstr, sizeof(orginstr))) {
-    perror("pt_copyout");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-  if(pt_copyin(pid, &int3instr, brkpoint, sizeof(int3instr))) {
-    perror("pt_copyin");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-
-  // Continue execution until we hit the breakpoint, then remove it.
-  if(pt_continue(pid, SIGCONT)) {
-    perror("pt_continue");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-  if(waitpid(pid, 0, 0) == -1) {
-    perror("waitpid");
-    pt_detach(pid, SIGKILL);
-    return -1;
-  }
-  if(pt_copyin(pid, &orginstr, brkpoint, sizeof(orginstr))) {
-    perror("pt_copyin");
+  // continue execution until just before main() is invoked.
+  if(pt_breakat(pid, eboot_entry + main_offset)) {
+    perror("pt_breakat");
     pt_detach(pid, SIGKILL);
     return -1;
   }

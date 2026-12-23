@@ -25,6 +25,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <ps5/kernel.h>
 
 #include "sys.h"
 #include "update.h"
@@ -161,6 +162,9 @@ int main(int argc, char** argv)
 {
   struct launcher_config cfg = ReadConfig();
   int headless = cfg.headless;
+  if(kernel_get_fw_version() >= 0x14000000) {
+    headless = 1;
+  }
 
   signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, SIG_IGN);
@@ -189,7 +193,7 @@ int main(int argc, char** argv)
     // Already serving: a second instance would only fail to bind the port.
     if(PortIsActive(cfg.port))
     {
-      Notify("ezRemote Client is already running on port %d\n", cfg.port);
+      // Notify("ezRemote Client is already running on port %d\n", cfg.port);
       launch_uri(url);
       return EXIT_SUCCESS;
     }

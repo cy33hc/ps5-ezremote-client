@@ -7,6 +7,8 @@
 #include <mutex>
 #include <regex>
 #include <stdlib.h>
+#include <ps5/kernel.h>
+
 #include "httpclient/HTTPClient.h"
 #include "server/http_server.h"
 #include "config.h"
@@ -207,6 +209,10 @@ namespace CONFIG
 
         headless_enabled = ReadBool(CONFIG_GLOBAL, CONFIG_HEADLESS_MODE, false);
         WriteBool(CONFIG_GLOBAL, CONFIG_HEADLESS_MODE, headless_enabled);
+        if(kernel_get_fw_version() >= 0x14000000)
+        {
+            headless_enabled = true;
+        }
 
         minimum_backgrond_file_size = ReadLong(CONFIG_GLOBAL, CONFIG_BG_DOWNLOAD_SIZE, 1024*1024*1024);
         WriteLong(CONFIG_GLOBAL, CONFIG_BG_DOWNLOAD_SIZE, minimum_backgrond_file_size);

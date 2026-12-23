@@ -183,11 +183,14 @@ int main(int argc, char** argv)
   }
   else
   {
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/index.html", cfg.port);
+
     // Already serving: a second instance would only fail to bind the port.
     if(PortIsActive(cfg.port))
     {
       Notify("ezRemote Client is already running on port %d\n", cfg.port);
-      launch_uri("pshomeui:navigateToHome?bootCondition=psButton");
+      launch_uri(url);
       return EXIT_SUCCESS;
     }
 
@@ -196,7 +199,7 @@ int main(int argc, char** argv)
       Notify("Failed to launch ezRemote Client in headless mode");
       return EXIT_FAILURE;
     }
-    launch_uri("pshomeui:navigateToHome?bootCondition=psButton");
+    launch_uri(url);
   }
 
   // The homebrew is running independently, so the launcher is done.

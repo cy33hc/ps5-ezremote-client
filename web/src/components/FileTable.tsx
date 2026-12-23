@@ -1,8 +1,19 @@
+import { useCallback, useEffect, useRef } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+
 import type { DirEntry } from "../api/client";
 import { formatDate, formatSize, isArchive, isPackage } from "../lib/format";
 import { t } from "../i18n";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
+
+/** How long a touch or pen must rest on a row before its context menu opens. */
+const LONG_PRESS_MS = 500;
+/** Movement beyond this many pixels aborts the long-press (a scroll, not a press). */
+const LONG_PRESS_SLOP = 12;
+const CLICK_SUPPRESS_MS = 800;
+/** Two touch taps on the same row within this window open it (double-tap). */
+const DOUBLE_TAP_MS = 350;
 
 export type SortKey = "name" | "size" | "date";
 export type SortDir = "asc" | "desc";
@@ -10,6 +21,14 @@ export type SortDir = "asc" | "desc";
 export interface Sort {
   key: SortKey;
   dir: SortDir;
+}
+
+/** Where a context menu was requested, from a mouse event or a touch long-press. */
+export interface ContextPoint {
+  clientX: number;
+  clientY: number;
+  /** True when the request came from touch or pen rather than a mouse. */
+  touch?: boolean;
 }
 
 interface FileTableProps {
@@ -21,9 +40,21 @@ interface FileTableProps {
   onToggle: (name: string, additive: boolean) => void;
   onToggleAll: () => void;
   onOpen: (entry: DirEntry) => void;
-  onContext?: (entry: DirEntry | null, event: React.MouseEvent) => void;
+  onContext?: (entry: DirEntry | null, point: ContextPoint) => void;
   /** When set, rows become draggable and call this on drag start. */
   onRowDragStart?: (entry: DirEntry, event: React.DragEvent) => void;
+}
+
+/**
+ * Some browsers deliver a long-press contextmenu as a plain MouseEvent, so the
+ * pointer type may only be visible on the preceding pointerdown.
+ */
+function isTouchContextRequest(event: ReactMouseEvent): boolean {
+  const native = event.nativeEvent as Partial<PointerEvent> & {
+    sourceCapabilities?: { firesTouchEvents?: boolean } | null;
+  };
+  if (typeof native.pointerType === "string") return native.pointerType !== "mouse";
+  return Boolean(native.sourceCapabilities?.firesTouchEvents);
 }
 
 function entryIcon(entry: DirEntry): IconName {
@@ -62,14 +93,62 @@ function SortButton({
 export function FileTable({
   onRowDragStart, entries, selected, loading, sort, onSort, onToggle, onToggleAll, onOpen, onContext }: FileTableProps) {
   const allSelected = entries.length > 0 && entries.every((entry) => selected.has(entry.name));
+  const pressTimer = useRef<number | null>(null);
+  const pressOrigin = useRef<{ x: number; y: number } | null>(null);
+  const lastPointerType = useRef("");
+  const suppressClickUntil = useRef(0);
+  const lastTap = useRef<{ name: string; time: number } | null>(null);
+
+  const cancelPress = useCallback(() => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+    pressOrigin.current = null;
+  }, []);
+
+  useEffect(() => () => cancelPress(), [cancelPress]);
+
+  const beginPress = (event: ReactPointerEvent<HTMLElement>, entry: DirEntry | null) => {
+    lastPointerType.current = event.pointerType;
+    // Mouse input keeps the native right-click menu and row dragging; only a
+    // touch or pen needs a long-press substitute.
+    if (event.pointerType === "mouse" || !onContext) return;
+    cancelPress();
+    const { clientX, clientY } = event;
+    pressOrigin.current = { x: clientX, y: clientY };
+    pressTimer.current = window.setTimeout(() => {
+      pressTimer.current = null;
+      pressOrigin.current = null;
+      // The press is followed by a click at the same spot; ignore it so
+      // releasing the finger cannot select the row or pick a menu item.
+      suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+      onContext(entry, { clientX, clientY, touch: true });
+    }, LONG_PRESS_MS);
+  };
+
+  const movePress = (event: ReactPointerEvent<HTMLElement>) => {
+    const origin = pressOrigin.current;
+    if (!origin) return;
+    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > LONG_PRESS_SLOP) cancelPress();
+  };
+
+  const contextPoint = (event: ReactMouseEvent): ContextPoint => {
+    const touch =
+      lastPointerType.current === "touch" ||
+      lastPointerType.current === "pen" ||
+      isTouchContextRequest(event);
+    if (touch) suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+    return { clientX: event.clientX, clientY: event.clientY, touch };
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-abyss-600 bg-abyss-800">
-      <div className="grid grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-[11px] font-medium uppercase tracking-wider sm:grid-cols-[2.25rem_1fr_6.5rem_10rem]">
+      <div className="pointer-coarse:pr-11 pointer-coarse:min-h-11 grid grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-[11px] font-medium uppercase tracking-wider sm:grid-cols-[2.25rem_1fr_6.5rem_10rem]">
         <label className="flex items-center justify-center">
           <input
             type="checkbox"
-            className="size-3.5 accent-accent-500"
+            className="size-3.5 accent-accent-500 pointer-coarse:size-5"
             checked={allSelected}
             onChange={onToggleAll}
             aria-label="Select all"
@@ -85,8 +164,19 @@ export function FileTable({
         onContextMenu={(event) => {
           if (!onContext) return;
           event.preventDefault();
-          onContext(null, event);
+          cancelPress();
+          onContext(null, contextPoint(event));
         }}
+        onPointerDown={(event) => {
+          // The row under the finger owns the gesture; only the empty area
+          // around the rows opens the pane menu.
+          if ((event.target as HTMLElement).closest('[role="row"]')) return;
+          beginPress(event, null);
+        }}
+        onPointerMove={movePress}
+        onPointerUp={cancelPress}
+        onPointerCancel={cancelPress}
+        onScroll={cancelPress}
       >
         {loading ? (
           <div className="flex h-full items-center justify-center gap-3 text-sm text-mist-500">
@@ -106,14 +196,39 @@ export function FileTable({
                 key={entry.name}
                 role="row"
                 tabIndex={0}
-                onClick={(event) => onToggle(entry.name, event.ctrlKey || event.metaKey || event.shiftKey)}
-                onDoubleClick={() => onOpen(entry)}
+                onClick={(event) => {
+                  if (Date.now() < suppressClickUntil.current) return;
+                  const touch = lastPointerType.current === "touch" || lastPointerType.current === "pen";
+                  if (touch) {
+                    const now = Date.now();
+                    const previous = lastTap.current;
+                    if (previous && previous.name === entry.name && now - previous.time <= DOUBLE_TAP_MS) {
+                      lastTap.current = null;
+                      onOpen(entry);
+                      return;
+                    }
+                    lastTap.current = { name: entry.name, time: now };
+                  } else {
+                    lastTap.current = null;
+                  }
+                  onToggle(entry.name, event.ctrlKey || event.metaKey || event.shiftKey);
+                }}
+                onDoubleClick={() => {
+                  // Touch double-tap is detected above; only the mouse uses dblclick.
+                  if (lastPointerType.current === "mouse") onOpen(entry);
+                }}
                 onContextMenu={(event) => {
                   if (!onContext) return;
                   event.preventDefault();
                   event.stopPropagation();
-                  onContext(entry, event);
+                  cancelPress();
+                  onContext(entry, contextPoint(event));
                 }}
+                onPointerDown={(event) => beginPress(event, entry)}
+                onPointerMove={movePress}
+                onPointerUp={cancelPress}
+                onPointerCancel={cancelPress}
+                onPointerLeave={cancelPress}
                 draggable={Boolean(onRowDragStart)}
                 onDragStart={(event) => onRowDragStart?.(entry, event)}
                 onKeyDown={(event) => {
@@ -123,14 +238,24 @@ export function FileTable({
                     onToggle(entry.name, true);
                   }
                 }}
-                className={`grid cursor-default grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-sm transition outline-none sm:grid-cols-[2.25rem_1fr_6.5rem_10rem] ${
-                  isSelected ? "bg-accent-500 text-white" : "text-mist-300 hover:bg-abyss-800"
+                className={`relative grid cursor-default touch-manipulation grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-sm transition outline-none pointer-coarse:py-0 pointer-coarse:pr-11 pointer-coarse:min-h-11 sm:grid-cols-[2.25rem_1fr_6.5rem_10rem] ${
+                  isSelected
+                    ? "bg-accent-500 text-white active:bg-accent-600"
+                    : "text-mist-300 hover:bg-abyss-800 active:bg-abyss-700"
                 }`}
               >
-                <span className="flex items-center justify-center" onClick={(event) => event.stopPropagation()}>
+                <span
+                  className="flex items-center justify-center self-stretch"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (event.target === event.currentTarget) {
+                      onToggle(entry.name, event.ctrlKey || event.metaKey || event.shiftKey);
+                    }
+                  }}
+                >
                   <input
                     type="checkbox"
-                    className="size-3.5 accent-accent-500"
+                    className="size-3.5 accent-accent-500 pointer-coarse:size-5"
                     checked={isSelected}
                     onChange={(event) => onToggle(entry.name, event.nativeEvent instanceof MouseEvent && (event.nativeEvent.ctrlKey || event.nativeEvent.metaKey))}
                     aria-label={`Select ${entry.name}`}
@@ -148,6 +273,25 @@ export function FileTable({
                 </span>
                 <span className="text-right font-mono text-xs text-mist-500">{entry.type === "dir" ? "—" : formatSize(entry.size)}</span>
                 <span className="hidden font-mono text-xs text-mist-500 sm:block">{formatDate(entry.date)}</span>
+                {onContext ? (
+                  <button
+                    type="button"
+                    aria-label={`${t("Actions")} ${entry.name}`}
+                    aria-haspopup="menu"
+                    title={t("Actions")}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      cancelPress();
+                      onContext(entry, { clientX: rect.right, clientY: rect.bottom, touch: true });
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    className="pointer-coarse:flex absolute right-0 top-1/2 hidden size-11 -translate-y-1/2 items-center justify-center rounded-lg text-mist-500 transition hover:bg-white/10 hover:text-mist-100 active:bg-white/15"
+                  >
+                    <Icon name="more" size={18} />
+                  </button>
+                ) : null}
               </div>
             );
           })

@@ -91,6 +91,16 @@ body {
   border-color: var(--color-accent-300);
 }
 
+/* Touch long-press opens the file context menu, so suppress the browser's
+   text-selection / callout gesture on rows while using a coarse pointer. */
+@media (pointer: coarse) {
+  [role="row"] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 /* Phones keep the current type scale; larger viewports scale every text-*
    utility up a step so the UI reads comfortably on a desktop monitor. */
 @media (min-width: 640px) {

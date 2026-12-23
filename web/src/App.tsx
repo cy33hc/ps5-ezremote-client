@@ -5,7 +5,7 @@ import * as api from "./api/client";
 import type { DirEntry } from "./api/client";
 import { EditorDialog } from "./components/EditorDialog";
 import { FileTable } from "./components/FileTable";
-import type { Sort, SortKey } from "./components/FileTable";
+import type { ContextPoint, Sort, SortKey } from "./components/FileTable";
 import { Icon } from "./components/Icon";
 import type { IconName } from "./components/Icon";
 import { ImageViewer } from "./components/ImageViewer";
@@ -40,6 +40,8 @@ interface MenuState {
   entry: DirEntry | null;
   x: number;
   y: number;
+  /** Opened by a touch/pen long-press rather than a mouse. */
+  touch?: boolean;
 }
 
 interface PromptState {
@@ -1157,14 +1159,13 @@ export default function App() {
 
   /* ---------- menus ---------- */
 
-  const openMenu = (pane: Pane, entry: DirEntry | null, event: ReactMouseEvent) => {
-    event.preventDefault();
+  const openMenu = (pane: Pane, entry: DirEntry | null, point: ContextPoint) => {
     setActivePane(pane);
     if (entry) {
       if (pane === "local" && !selection.has(entry.name)) setSelection(new Set([entry.name]));
       if (pane === "remote" && !remoteSelection.has(entry.name)) setRemoteSelection(new Set([entry.name]));
     }
-    setMenu({ pane, entry, x: event.clientX, y: event.clientY });
+    setMenu({ pane, entry, x: point.clientX, y: point.clientY, touch: point.touch });
   };
 
   const localMenu = (entry: DirEntry | null): MenuItem[] => {
@@ -1384,7 +1385,7 @@ export default function App() {
             <button
               type="button"
               onClick={(event) => setEzMenu({ x: event.clientX, y: event.clientY })}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition hover:brightness-125 ${
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition hover:brightness-125 active:brightness-110 ${
                 ezremoteVersion === null
                   ? "border-abyss-600 bg-abyss-800 text-mist-500"
                   : ezremoteVersion
@@ -1549,9 +1550,11 @@ export default function App() {
 
       {menu ? (
         <ContextMenu
+          key={`${menu.pane}:${menu.entry?.name ?? ""}:${menu.x}:${menu.y}`}
           x={menu.x}
           y={menu.y}
           items={menu.pane === "local" ? localMenu(menu.entry) : remoteMenu(menu.entry)}
+          touch={menu.touch}
           onClose={() => setMenu(null)}
         />
       ) : null}
@@ -1894,7 +1897,7 @@ function HeaderButton({
     <button
       type="button"
       onClick={onClick}
-      className="relative flex items-center gap-1.5 rounded-lg border border-abyss-600 px-2.5 py-1.5 text-xs font-medium text-mist-300 transition hover:border-white/20 hover:bg-white/5 hover:text-mist-100"
+      className="relative flex items-center gap-1.5 rounded-lg border border-abyss-600 px-2.5 py-1.5 text-xs font-medium text-mist-300 transition hover:border-white/20 hover:bg-white/5 hover:text-mist-100 active:bg-white/10"
     >
       <Icon name={icon} size={18} className={busy ? "animate-pulse text-accent-200" : undefined} />
       {label ? <span className="hidden lg:inline">{t(label)}</span> : null}
@@ -1949,7 +1952,7 @@ function Panel({
   onDropItems?: (event: React.DragEvent) => void;
   onToggleAll: () => void;
   onOpen: (entry: DirEntry) => void;
-  onContext: (entry: DirEntry | null, event: ReactMouseEvent) => void;
+  onContext: (entry: DirEntry | null, point: ContextPoint) => void;
   onNavigate: (path: string) => void;
   onRefresh: () => void;
   selectMode?: boolean;
@@ -2365,44 +2368,156 @@ function ConflictDialog({
   );
 }
 
-function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+function ContextMenu({
+  x,
+  y,
+  items,
+  touch,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  items: MenuItem[];
+  touch?: boolean;
+  onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocus = useRef(false);
+
   useEffect(() => {
-    const close = () => onClose();
+    restoreFocus.current = true;
+    const opener = document.activeElement;
+    const first = menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    first?.focus({ preventScroll: true });
+    return () => {
+      if (!restoreFocus.current) return;
+      if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    const suppressNextClick = () => {
+      const swallow = (event: MouseEvent) => {
+        window.removeEventListener("click", swallow, true);
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      window.addEventListener("click", swallow, true);
+      // If the gesture produces no click (for example, a scroll), do not
+      // swallow a later, unrelated click.
+      window.setTimeout(() => window.removeEventListener("click", swallow, true), 700);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      // A press inside the menu stops propagation before reaching this window
+      // listener, so this is a press outside the menu.
+      restoreFocus.current = false;
+      onClose();
+      // Dismissing the menu must not also activate the element behind it.
+      if (event.button === 0) suppressNextClick();
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
-    window.addEventListener("mousedown", close);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      // Scrolling the menu's own overflow should not dismiss it.
+      if (menuRef.current && target instanceof Node && menuRef.current.contains(target)) return;
+      restoreFocus.current = false;
+      onClose();
+    };
+    // pointerdown covers mouse, touch, and pen, and — unlike mousedown — it
+    // does not fire for the press that opened the menu before it mounted.
+    window.addEventListener("pointerdown", onPointerDown);
+    // Scroll events do not bubble, so listen in the capture phase. Any page or
+    // list scroll while the menu is open dismisses it.
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("mousedown", close);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKey);
     };
   }, [onClose]);
 
-  const left = Math.min(x, window.innerWidth - 240);
-  const top = Math.min(y, Math.max(8, window.innerHeight - 40 - items.length * 30));
+  // A long-press opens the menu while the finger is still down, so the release
+  // produces one last click at that spot. Swallow it before it can pick the
+  // item that just appeared under the finger.
+  useEffect(() => {
+    if (!touch) return;
+    let armed = true;
+    const onClickCapture = (event: MouseEvent) => {
+      if (!armed) return;
+      armed = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    // Any fresh press means the long-press release is over; let it and its
+    // click through untouched.
+    const onPointerDown = () => {
+      armed = false;
+    };
+    window.addEventListener("click", onClickCapture, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("click", onClickCapture, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [touch]);
+
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const large = coarse || Boolean(touch);
+  const itemCount = items.filter((item) => !item.separator).length;
+  const separatorCount = items.length - itemCount;
+  const height = 40 + itemCount * (large ? 44 : 34) + separatorCount * 9;
+  const width = Math.min(large ? 256 : 224, window.innerWidth - 16);
+  const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
+  // Touch lifts the menu above the finger so it does not cover the spot the
+  // user is still pressing; a mouse opens at the pointer as before.
+  const top = touch
+    ? Math.max(8, Math.min(y - height - 12, window.innerHeight - height - 8))
+    : Math.min(y, Math.max(8, window.innerHeight - height - 8));
 
   return (
     <div
-      className="fixed z-50 w-56 overflow-y-auto rounded-xl border border-abyss-600 bg-abyss-900/95 p-1 shadow-2xl shadow-black/60 backdrop-blur"
-      style={{ left, top, maxHeight: "70vh" }}
+      ref={menuRef}
+      role="menu"
+      aria-label={t("Actions")}
+      className={`fixed z-50 touch-manipulation overflow-y-auto rounded-xl border border-abyss-600 bg-abyss-900/95 p-1 shadow-2xl shadow-black/60 backdrop-blur ${large ? "w-64" : "w-56"}`}
+      style={{ left, top, maxHeight: "70vh", maxWidth: "calc(100vw - 1rem)" }}
       onMouseDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        if (buttons.length === 0) return;
+        event.preventDefault();
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const next = current === -1 ? (step > 0 ? 0 : buttons.length - 1) : (current + step + buttons.length) % buttons.length;
+        buttons[next]?.focus({ preventScroll: true });
+      }}
     >
       {items.map((item, index) =>
         item.separator ? (
-          <div key={index} className="my-1 h-px bg-white/5" />
+          <div key={index} role="separator" className="my-1 h-px bg-white/5" />
         ) : (
           <button
             key={index}
             type="button"
+            role="menuitem"
             disabled={item.disabled}
             onClick={() => {
+              restoreFocus.current = false;
               onClose();
               item.onSelect?.();
             }}
-            className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              item.danger ? "text-rose-400 hover:bg-rose-400/10" : "text-mist-300 hover:bg-white/5 hover:text-mist-100"
+            className={`flex w-full items-center gap-2 rounded-md text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+              large ? "min-h-11 px-3 py-2.5 text-sm" : "px-2 py-1.5 text-xs"
+            } ${
+              item.danger
+                ? "text-rose-400 hover:bg-rose-400/10 active:bg-rose-400/15"
+                : "text-mist-300 hover:bg-white/5 hover:text-mist-100 active:bg-white/10"
             }`}
           >
             {item.icon ? <Icon name={item.icon} size={14} /> : <span className="size-3.5" />}

@@ -17,6 +17,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { cachedLanguage, getLanguage, loadLanguage, observeTranslations, t, tp } from "./i18n";
 import { Toasts } from "./components/Toasts";
 import type { Toast, ToastTone } from "./components/Toasts";
+import { controllerModeEnabled } from "./lib/controller";
 import { breadcrumbs, formatSize, formatSpeed, isArchive, isPackage, joinPath } from "./lib/format";
 
 const DEFAULT_PATH = "/data/homebrew/ezremote-client";
@@ -435,6 +436,21 @@ export default function App() {
     );
   };
 
+  // Select-all and clear-all also drive the pane's multi-select mode, so a
+  // controller/touch user does not have to find the separate toggle to keep
+  // toggling items after selecting everything.
+  const toggleAllLocal = () => {
+    const allSelected = localVisible.length > 0 && localVisible.every((entry) => selection.has(entry.name));
+    toggleAll(setSelection, localVisible)();
+    setLocalSelectMode(localVisible.length > 0 && !allSelected);
+  };
+
+  const toggleAllRemote = () => {
+    const allSelected = remoteVisible.length > 0 && remoteVisible.every((entry) => remoteSelection.has(entry.name));
+    toggleAll(setRemoteSelection, remoteVisible)();
+    setRemoteSelectMode(remoteVisible.length > 0 && !allSelected);
+  };
+
   const changeSort = (setter: (fn: (prev: Sort) => Sort) => void) => (key: SortKey) => {
     setter((current) => ({ key, dir: current.key === key && current.dir === "asc" ? "desc" : "asc" }));
   };
@@ -778,7 +794,7 @@ export default function App() {
 
         await api.move(items, path, { overwrite: true, skip: skipped });
       }
-      if (mode === "cut") setClipboard(null);
+      setClipboard(null);
       if (!conflicted)
         notify(tp(items.length > 1 ? "Pasted {n} items" : "Pasted {n} item", { n: items.length }), "success");
       refresh();
@@ -1162,8 +1178,15 @@ export default function App() {
   const openMenu = (pane: Pane, entry: DirEntry | null, point: ContextPoint) => {
     setActivePane(pane);
     if (entry) {
-      if (pane === "local" && !selection.has(entry.name)) setSelection(new Set([entry.name]));
-      if (pane === "remote" && !remoteSelection.has(entry.name)) setRemoteSelection(new Set([entry.name]));
+      const current = pane === "local" ? selection : remoteSelection;
+      // The row's kebab (and keyboard context-menu key) should not throw away
+      // an existing multi-selection. Right-clicking an unselected row keeps
+      // the usual desktop behavior of selecting that row.
+      const keepMulti = Boolean(point.preserveSelection && current.size > 1);
+      if (!current.has(entry.name) && !keepMulti) {
+        if (pane === "local") setSelection(new Set([entry.name]));
+        else setRemoteSelection(new Set([entry.name]));
+      }
     }
     setMenu({ pane, entry, x: point.clientX, y: point.clientY, touch: point.touch });
   };
@@ -1197,7 +1220,7 @@ export default function App() {
       items.push({ separator: true });
       items.push({ label: "Cut", icon: "cut", onSelect: cutSelection });
       items.push({ label: "Copy", icon: "copy", onSelect: copySelection });
-      if (clipboard) items.push({ label: "Paste", icon: "paste", onSelect: pasteClipboard });
+      items.push({ label: "Paste", icon: "paste", onSelect: pasteClipboard, disabled: !clipboard });
       items.push({ separator: true });
       items.push({ label: "Rename", icon: "rename", onSelect: renameSelection });
       items.push({ label: "Delete", icon: "trash", danger: true, onSelect: deleteSelection });
@@ -1211,9 +1234,9 @@ export default function App() {
     items.push({ label: "New folder", icon: "folderPlus", onSelect: newFolder });
     items.push({ label: "New file", icon: "file", onSelect: newLocalFile });
     items.push({ label: "Upload to PS5", icon: "upload", onSelect: () => uploadRef.current?.click() });
-    if (clipboard) items.push({ label: "Paste", icon: "paste", onSelect: pasteClipboard });
+    items.push({ label: "Paste", icon: "paste", onSelect: pasteClipboard, disabled: !clipboard });
     items.push({ label: "Refresh", icon: "refresh", onSelect: refresh });
-    items.push({ label: "Select all", icon: "selectAll", onSelect: toggleAll(setSelection, localVisible) });
+    items.push({ label: "Select all", icon: "selectAll", onSelect: toggleAllLocal });
     items.push({ separator: true });
     items.push({ label: "Install from URL", icon: "link", onSelect: () => { setUrlPrefill(""); setUrlMode("install"); } });
     items.push({ label: "Download from URL", icon: "link", onSelect: () => { setUrlPrefill(""); setUrlMode("download"); } });
@@ -1320,8 +1343,12 @@ export default function App() {
       items.push({ separator: true });
       items.push({ label: "Cut", icon: "cut", onSelect: () => copyRemoteItems("cut"), disabled: !canRemote(RA.CUT) });
       items.push({ label: "Copy", icon: "copy", onSelect: () => copyRemoteItems("copy"), disabled: !canRemote(RA.COPY) });
-      if (remoteClipboard)
-        items.push({ label: "Paste", icon: "paste", onSelect: pasteRemoteItems, disabled: !canRemote(RA.PASTE) });
+      items.push({
+        label: "Paste",
+        icon: "paste",
+        onSelect: pasteRemoteItems,
+        disabled: !remoteClipboard || !serverInfo || !canRemote(RA.PASTE),
+      });
       items.push({ separator: true });
       items.push({ label: "Rename", icon: "rename", onSelect: remoteRename, disabled: !canRemote(RA.RENAME) });
       items.push({ label: "Delete", icon: "trash", danger: true, onSelect: remoteDelete, disabled: !canRemote(RA.DELETE) });
@@ -1331,10 +1358,14 @@ export default function App() {
 
     items.push({ label: "New folder", icon: "folderPlus", onSelect: remoteNewFolder, disabled: !serverInfo || !canRemote(RA.NEW_FOLDER) });
     items.push({ label: "New file", icon: "file", onSelect: remoteNewFile, disabled: !serverInfo || !canRemote(RA.NEW_FILE) });
-    if (remoteClipboard)
-      items.push({ label: "Paste", icon: "paste", onSelect: pasteRemoteItems, disabled: !canRemote(RA.PASTE) });
+    items.push({
+      label: "Paste",
+      icon: "paste",
+      onSelect: pasteRemoteItems,
+      disabled: !remoteClipboard || !serverInfo || !canRemote(RA.PASTE),
+    });
     items.push({ label: "Refresh", icon: "refresh", onSelect: () => void loadRemote(remotePath), disabled: !serverInfo });
-    items.push({ label: "Select all", icon: "selectAll", onSelect: toggleAll(setRemoteSelection, remoteVisible) });
+    items.push({ label: "Select all", icon: "selectAll", onSelect: toggleAllRemote });
     items.push({ separator: true });
     items.push({ label: "Disconnect", icon: "server", onSelect: () => void disconnectRemote(), disabled: !serverInfo });
     return items;
@@ -1440,7 +1471,7 @@ export default function App() {
           onFilter={setFilter}
           onSort={changeSort(setSort)}
           onToggle={(name, additive) => toggle(setSelection)(name, additive || localSelectMode)}
-          onToggleAll={toggleAll(setSelection, localVisible)}
+          onToggleAll={toggleAllLocal}
           selectMode={localSelectMode}
           onToggleSelectMode={() => setLocalSelectMode((value) => !value)}
           onOpen={(entry) => (entry.type === "dir" ? setPath(joinPath(path, entry.name)) : undefined)}
@@ -1486,7 +1517,7 @@ export default function App() {
           onFilter={setRemoteFilter}
           onSort={changeSort(setRemoteSort)}
           onToggle={(name, additive) => toggle(setRemoteSelection)(name, additive || remoteSelectMode)}
-          onToggleAll={toggleAll(setRemoteSelection, remoteVisible)}
+          onToggleAll={toggleAllRemote}
           selectMode={remoteSelectMode}
           onToggleSelectMode={() => setRemoteSelectMode((value) => !value)}
           onOpen={(entry) => (entry.type === "dir" ? void loadRemote(joinPath(remotePath, entry.name)) : undefined)}
@@ -1556,6 +1587,16 @@ export default function App() {
           items={menu.pane === "local" ? localMenu(menu.entry) : remoteMenu(menu.entry)}
           touch={menu.touch}
           onClose={() => setMenu(null)}
+          onAfterSelect={() => {
+            if (!menu.entry) return;
+            if (menu.pane === "local") {
+              setSelection(new Set());
+              setLocalSelectMode(false);
+            } else {
+              setRemoteSelection(new Set());
+              setRemoteSelectMode(false);
+            }
+          }}
         />
       ) : null}
 
@@ -1980,7 +2021,7 @@ function Panel({
         >
           {t(label)}
         </span>
-        <nav className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-xs">
+        <nav className="file-breadcrumbs flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-xs">
           {crumbs.length === 0 ? <span className="truncate text-mist-500">not connected</span> : null}
           {crumbs.map((crumb, index) => (
             <span key={crumb.path} className="flex items-center gap-0.5">
@@ -2004,7 +2045,7 @@ function Panel({
             onClick={onToggleSelectMode}
             title={selectMode ? "Stop selecting" : "Select multiple items"}
             aria-pressed={selectMode}
-            className={`rounded-md p-1 transition ${
+            className={`panel-icon-button rounded-md p-1 transition ${
               selectMode ? "bg-accent-500/20 text-accent-200" : "text-mist-500 hover:bg-white/10 hover:text-mist-100"
             }`}
           >
@@ -2016,9 +2057,22 @@ function Panel({
           onClick={onRefresh}
           title={`${t("Refresh")} ${t(label)}`}
           aria-label={`${t("Refresh")} ${t(label)}`}
-          className="rounded-md p-1 text-mist-500 transition hover:bg-white/10 hover:text-mist-100"
+          className="panel-icon-button rounded-md p-1 text-mist-500 transition hover:bg-white/10 hover:text-mist-100"
         >
           <Icon name="refresh" size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            onContext(null, { clientX: rect.left, clientY: rect.bottom });
+          }}
+          title={`${t("Actions")} ${t(label)}`}
+          aria-label={`${t("Actions")} ${t(label)}`}
+          aria-haspopup="menu"
+          className="panel-icon-button rounded-md p-1 text-mist-500 transition hover:bg-white/10 hover:text-mist-100"
+        >
+          <Icon name="more" size={14} />
         </button>
       </div>
 
@@ -2374,12 +2428,14 @@ function ContextMenu({
   items,
   touch,
   onClose,
+  onAfterSelect,
 }: {
   x: number;
   y: number;
   items: MenuItem[];
   touch?: boolean;
   onClose: () => void;
+  onAfterSelect?: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const restoreFocus = useRef(false);
@@ -2456,19 +2512,31 @@ function ContextMenu({
     const onPointerDown = () => {
       armed = false;
     };
+    const onKeyDown = () => {
+      armed = false;
+    };
     window.addEventListener("click", onClickCapture, true);
     window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("click", onClickCapture, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [touch]);
 
   const coarse = window.matchMedia("(pointer: coarse)").matches;
-  const large = coarse || Boolean(touch);
+  const controllerMode = controllerModeEnabled();
+  const large = coarse || Boolean(touch) || controllerMode;
   const itemCount = items.filter((item) => !item.separator).length;
   const separatorCount = items.length - itemCount;
-  const height = 40 + itemCount * (large ? 44 : 34) + separatorCount * 9;
+  const availableHeight = window.innerHeight - 16;
+  const preferredHeight = 40 + itemCount * (large ? 44 : 34) + separatorCount * 9;
+  // Long Actions menus should use the available viewport height in every
+  // browser. On the PS5 browser fall back to compact rows when even that is
+  // not enough for every item.
+  const compact = controllerMode && preferredHeight > availableHeight;
+  const height = 40 + itemCount * (compact ? 34 : large ? 44 : 34) + separatorCount * 9;
   const width = Math.min(large ? 256 : 224, window.innerWidth - 16);
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
   // Touch lifts the menu above the finger so it does not cover the spot the
@@ -2483,7 +2551,7 @@ function ContextMenu({
       role="menu"
       aria-label={t("Actions")}
       className={`fixed z-50 touch-manipulation overflow-y-auto rounded-xl border border-abyss-600 bg-abyss-900/95 p-1 shadow-2xl shadow-black/60 backdrop-blur ${large ? "w-64" : "w-56"}`}
-      style={{ left, top, maxHeight: "70vh", maxWidth: "calc(100vw - 1rem)" }}
+      style={{ left, top, maxHeight: "calc(100dvh - 16px)", maxWidth: "calc(100vw - 1rem)" }}
       onMouseDown={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
@@ -2508,12 +2576,15 @@ function ContextMenu({
             role="menuitem"
             disabled={item.disabled}
             onClick={() => {
-              restoreFocus.current = false;
+              // In controller mode keep the user anchored in the list after an
+              // in-place action; dialogs focus themselves when they open.
+              restoreFocus.current = controllerModeEnabled();
               onClose();
               item.onSelect?.();
+              onAfterSelect?.();
             }}
             className={`flex w-full items-center gap-2 rounded-md text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              large ? "min-h-11 px-3 py-2.5 text-sm" : "px-2 py-1.5 text-xs"
+              compact ? "px-2 py-1.5 text-xs" : large ? "min-h-11 px-3 py-2.5 text-sm" : "px-2 py-1.5 text-xs"
             } ${
               item.danger
                 ? "text-rose-400 hover:bg-rose-400/10 active:bg-rose-400/15"

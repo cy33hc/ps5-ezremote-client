@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import type { DirEntry } from "../api/client";
+import { controllerModeEnabled } from "../lib/controller";
 import { formatDate, formatSize, isArchive, isPackage } from "../lib/format";
 import { t } from "../i18n";
 import { Icon } from "./Icon";
@@ -29,6 +30,8 @@ export interface ContextPoint {
   clientY: number;
   /** True when the request came from touch or pen rather than a mouse. */
   touch?: boolean;
+  /** Keep an existing multi-selection instead of selecting the clicked row. */
+  preserveSelection?: boolean;
 }
 
 interface FileTableProps {
@@ -93,11 +96,19 @@ function SortButton({
 export function FileTable({
   onRowDragStart, entries, selected, loading, sort, onSort, onToggle, onToggleAll, onOpen, onContext }: FileTableProps) {
   const allSelected = entries.length > 0 && entries.every((entry) => selected.has(entry.name));
+  const controllerMode = controllerModeEnabled();
+  const [focusIndex, setFocusIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const pressTimer = useRef<number | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const lastPointerType = useRef("");
   const suppressClickUntil = useRef(0);
   const lastTap = useRef<{ name: string; time: number } | null>(null);
+  // Touch and controller input have no Ctrl/Shift modifiers. Once a
+  // multi-selection exists, row clicks toggle within it instead of collapsing
+  // the selection to the clicked row.
+  const additiveSelectionMode = () =>
+    controllerMode || lastPointerType.current === "touch" || lastPointerType.current === "pen";
 
   const cancelPress = useCallback(() => {
     if (pressTimer.current !== null) {
@@ -108,6 +119,11 @@ export function FileTable({
   }, []);
 
   useEffect(() => () => cancelPress(), [cancelPress]);
+
+  useEffect(() => {
+    if (!controllerMode) return;
+    setFocusIndex((index) => Math.min(index, Math.max(entries.length - 1, 0)));
+  }, [controllerMode, entries.length]);
 
   const beginPress = (event: ReactPointerEvent<HTMLElement>, entry: DirEntry | null) => {
     lastPointerType.current = event.pointerType;
@@ -144,8 +160,8 @@ export function FileTable({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-abyss-600 bg-abyss-800">
-      <div className="pointer-coarse:pr-11 pointer-coarse:min-h-11 grid grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-[11px] font-medium uppercase tracking-wider sm:grid-cols-[2.25rem_1fr_6.5rem_10rem]">
-        <label className="flex items-center justify-center">
+      <div className="file-row-header grid items-center gap-2 border-b border-abyss-600 px-3 py-2 text-[11px] font-medium uppercase tracking-wider">
+        <label className="flex items-center justify-start">
           <input
             type="checkbox"
             className="size-3.5 accent-accent-500 pointer-coarse:size-5"
@@ -160,6 +176,7 @@ export function FileTable({
       </div>
 
       <div
+        ref={listRef}
         className="min-h-0 flex-1 overflow-y-auto"
         onContextMenu={(event) => {
           if (!onContext) return;
@@ -189,15 +206,28 @@ export function FileTable({
             <p>This folder is empty</p>
           </div>
         ) : (
-          entries.map((entry) => {
+          entries.map((entry, index) => {
             const isSelected = selected.has(entry.name);
             return (
               <div
                 key={entry.name}
                 role="row"
-                tabIndex={0}
+                tabIndex={controllerMode ? (index === focusIndex ? 0 : -1) : 0}
+                onFocus={() => {
+                  if (controllerMode) setFocusIndex(index);
+                }}
                 onClick={(event) => {
                   if (Date.now() < suppressClickUntil.current) return;
+                  const target = event.target as HTMLElement;
+                  if (target !== event.currentTarget && target.closest("button, input, a, select, textarea")) return;
+                  // The PS5 browser keeps its face/shoulder buttons, so a
+                  // controller-only cursor cannot rely on a separate Open
+                  // button. A directory opens on a single click; its checkbox
+                  // remains the way to select it for bulk actions.
+                  if (controllerMode && entry.type === "dir") {
+                    onOpen(entry);
+                    return;
+                  }
                   const touch = lastPointerType.current === "touch" || lastPointerType.current === "pen";
                   if (touch) {
                     const now = Date.now();
@@ -211,7 +241,13 @@ export function FileTable({
                   } else {
                     lastTap.current = null;
                   }
-                  onToggle(entry.name, event.ctrlKey || event.metaKey || event.shiftKey);
+                  onToggle(
+                    entry.name,
+                    event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey ||
+                      (additiveSelectionMode() && selected.size > 1),
+                  );
                 }}
                 onDoubleClick={() => {
                   // Touch double-tap is detected above; only the mouse uses dblclick.
@@ -232,34 +268,81 @@ export function FileTable({
                 draggable={Boolean(onRowDragStart)}
                 onDragStart={(event) => onRowDragStart?.(entry, event)}
                 onKeyDown={(event) => {
+                  if (controllerMode && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                    event.preventDefault();
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    const next = (index + step + entries.length) % entries.length;
+                    listRef.current?.querySelectorAll<HTMLElement>('[role="row"]')[next]?.focus();
+                    return;
+                  }
+                  if (controllerMode && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+                    if (!onContext) return;
+                    event.preventDefault();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    cancelPress();
+                    onContext(entry, { clientX: rect.left + 16, clientY: rect.bottom, preserveSelection: true });
+                    return;
+                  }
+                  const target = event.target as HTMLElement;
+                  if (target !== event.currentTarget && target.closest("button, input, a, select, textarea")) return;
                   if (event.key === "Enter") onOpen(entry);
                   if (event.key === " ") {
                     event.preventDefault();
                     onToggle(entry.name, true);
                   }
                 }}
-                className={`relative grid cursor-default touch-manipulation grid-cols-[2.25rem_1fr_5.5rem] items-center gap-2 border-b border-abyss-600 px-3 py-2 text-sm transition outline-none pointer-coarse:py-0 pointer-coarse:pr-11 pointer-coarse:min-h-11 sm:grid-cols-[2.25rem_1fr_6.5rem_10rem] ${
+                className={`relative grid cursor-default touch-manipulation items-center gap-2 border-b border-abyss-600 px-3 py-2 text-sm transition outline-none pointer-coarse:py-0 pointer-coarse:min-h-11 ${
                   isSelected
                     ? "bg-accent-500 text-white active:bg-accent-600"
                     : "text-mist-300 hover:bg-abyss-800 active:bg-abyss-700"
                 }`}
               >
                 <span
-                  className="flex items-center justify-center self-stretch"
+                  className="file-row-select flex items-center justify-start gap-1 self-stretch"
                   onClick={(event) => {
                     event.stopPropagation();
                     if (event.target === event.currentTarget) {
-                      onToggle(entry.name, event.ctrlKey || event.metaKey || event.shiftKey);
+                      onToggle(entry.name, true);
                     }
                   }}
                 >
                   <input
                     type="checkbox"
+                    tabIndex={controllerMode ? -1 : undefined}
                     className="size-3.5 accent-accent-500 pointer-coarse:size-5"
                     checked={isSelected}
-                    onChange={(event) => onToggle(entry.name, event.nativeEvent instanceof MouseEvent && (event.nativeEvent.ctrlKey || event.nativeEvent.metaKey))}
+                    onChange={() => onToggle(entry.name, true)}
                     aria-label={`Select ${entry.name}`}
                   />
+                  {onContext ? (
+                    <button
+                      type="button"
+                      aria-label={`${t("Actions")} ${entry.name}`}
+                      aria-haspopup="menu"
+                      title={t("Actions")}
+                      tabIndex={controllerMode ? -1 : undefined}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        cancelPress();
+                        const touchPointer = lastPointerType.current === "touch" || lastPointerType.current === "pen";
+                        onContext(entry, {
+                          clientX: rect.right,
+                          clientY: rect.bottom,
+                          touch: controllerMode || touchPointer,
+                          preserveSelection: true,
+                        });
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => {
+                        lastPointerType.current = event.pointerType;
+                        event.stopPropagation();
+                      }}
+                      className="file-row-action shrink-0 items-center justify-center rounded-lg text-mist-500 transition hover:bg-white/10 hover:text-mist-100 active:bg-white/15"
+                    >
+                      <Icon name="more" size={18} />
+                    </button>
+                  ) : null}
                 </span>
                 <span className="flex min-w-0 items-center gap-2.5">
                   <Icon
@@ -273,25 +356,6 @@ export function FileTable({
                 </span>
                 <span className="text-right font-mono text-xs text-mist-500">{entry.type === "dir" ? "—" : formatSize(entry.size)}</span>
                 <span className="hidden font-mono text-xs text-mist-500 sm:block">{formatDate(entry.date)}</span>
-                {onContext ? (
-                  <button
-                    type="button"
-                    aria-label={`${t("Actions")} ${entry.name}`}
-                    aria-haspopup="menu"
-                    title={t("Actions")}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      cancelPress();
-                      onContext(entry, { clientX: rect.right, clientY: rect.bottom, touch: true });
-                    }}
-                    onDoubleClick={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    className="pointer-coarse:flex absolute right-0 top-1/2 hidden size-11 -translate-y-1/2 items-center justify-center rounded-lg text-mist-500 transition hover:bg-white/10 hover:text-mist-100 active:bg-white/15"
-                  >
-                    <Icon name="more" size={18} />
-                  </button>
-                ) : null}
               </div>
             );
           })

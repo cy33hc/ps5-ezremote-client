@@ -4262,7 +4262,17 @@ namespace HttpServer
                 std::string hash = std::string(req.matches[3]);
                 std::string url = FileHost::GetCachedDownloadUrl(hash);
                 size_t scheme_pos = url.find("://");
+                if (scheme_pos == std::string::npos)
+                {
+                    failed(res, 200, lang_strings[STR_INVALID_URL]);
+                    return;
+                }
                 size_t root_pos = url.find("/", scheme_pos + 3);
+                if (root_pos == std::string::npos)
+                {
+                    failed(res, 200, lang_strings[STR_INVALID_URL]);
+                    return;
+                }
                 std::string host = url.substr(0, root_pos);
                 path = url.substr(root_pos);
 
@@ -4435,6 +4445,7 @@ namespace HttpServer
 
             if (!filehost->IsValidUrl())
             {
+                delete filehost;
                 failed(res, 200, lang_strings[STR_INVALID_URL]);
                 return;
             }
@@ -4452,6 +4463,7 @@ namespace HttpServer
             std::string download_url = filehost->GetDownloadUrl();
             if (download_url.empty())
             {
+                delete(filehost);
                 activity.fail(lang_strings[STR_CANT_EXTRACT_URL_MSG]);
                 failed(res, 200, lang_strings[STR_CANT_EXTRACT_URL_MSG]);
                 return;
@@ -4459,11 +4471,21 @@ namespace HttpServer
             delete(filehost);
 
 			size_t scheme_pos = download_url.find("://");
+			if (scheme_pos == std::string::npos)
+			{
+				failed(res, 200, lang_strings[STR_INVALID_URL]);
+				return;
+			}
 			size_t root_pos = download_url.find("/", scheme_pos + 3);
+			if (root_pos == std::string::npos)
+			{
+				failed(res, 200, lang_strings[STR_INVALID_URL]);
+				return;
+			}
 			std::string host = download_url.substr(0, root_pos);
 			std::string path = download_url.substr(root_pos);
-            pkg_header header;
-            uint64_t file_size;
+            pkg_header header = {};
+            uint64_t file_size = 0;
 
             BaseClient *baseclient = new BaseClient();
             baseclient->Connect(host, "", "");
@@ -4472,6 +4494,7 @@ namespace HttpServer
             {
                 activity.fail(baseclient->LastResponse());
                 failed(res, 200, baseclient->LastResponse());
+                delete baseclient;
                 return;
             }
             // Best effort: some hosts answer the range request with a redirect
@@ -4480,7 +4503,6 @@ namespace HttpServer
             baseclient->Size(path, &file_size);
 
             FileHost::AddCacheDownloadUrl(hash, download_url);
-            std::string title = INSTALLER::GetRemotePkgTitle(baseclient, path, &header);
 
             // An unresolved header (all zeroes) is not a reason to give up;
             // only a header that parsed to another magic is clearly not a pkg.
@@ -4504,13 +4526,15 @@ namespace HttpServer
                     return;
                 }
 
-                if (enable_rpi && !use_disk_cache)
+                if (!use_disk_cache)
                 {
+                    std::string title = INSTALLER::GetRemotePkgTitle(baseclient, path, &header);
                     std::string bg_url;
                     if (INSTALLER::StoreFileHostBgData(hash, host, path, file_size).empty())
                     {
                         activity.fail("Could not save host data for background install");
                         failed(res, 200, "Could not save host data for background install");
+                        delete baseclient;
                         return;
                     }
 
@@ -4529,7 +4553,7 @@ namespace HttpServer
                         return;
                     }
                 }
-                else if (enable_rpi && use_disk_cache && BE32(header.pkg_magic) == PKG_CNT_MAGIC)
+                else
                 {
                     // Takes ownership of baseclient for the streaming thread. A
                     // second connection answers the installer's out-of-order
@@ -4574,6 +4598,10 @@ namespace HttpServer
                     if (Activities::Stopped())
                         FS::Rm(install_pkg_path.c_str());
 
+                    archive_read_free(entry->archive);
+                    free(entry);
+                    delete baseclient;
+
                     if (ret == 0)
                     {
                         // install_data belongs to InstallArchivePkg, which has
@@ -4585,6 +4613,7 @@ namespace HttpServer
                 }
                 else
                 {
+                    delete baseclient;
                     activity.fail(lang_strings[STR_FAIL_INSTALL_FROM_URL_MSG]);
                     failed(res, 200, lang_strings[STR_FAIL_INSTALL_FROM_URL_MSG]);
                     return;
@@ -4641,6 +4670,7 @@ namespace HttpServer
 
             if (!filehost->IsValidUrl())
             {
+                delete filehost;
                 failed(res, 200, lang_strings[STR_INVALID_URL]);
                 return;
             }
@@ -4648,16 +4678,27 @@ namespace HttpServer
             std::string download_url = filehost->GetDownloadUrl();
             if (download_url.empty())
             {
+                delete filehost;
                 failed(res, 200, lang_strings[STR_CANT_EXTRACT_URL_MSG]);
                 return;
             }
             delete(filehost);
 
 			size_t scheme_pos = download_url.find("://");
+			if (scheme_pos == std::string::npos)
+			{
+				failed(res, 200, lang_strings[STR_INVALID_URL]);
+				return;
+			}
 			size_t root_pos = download_url.find("/", scheme_pos + 3);
+			if (root_pos == std::string::npos)
+			{
+				failed(res, 200, lang_strings[STR_INVALID_URL]);
+				return;
+			}
 			std::string host = download_url.substr(0, root_pos);
 			std::string path = download_url.substr(root_pos);
-            uint64_t file_size;
+            uint64_t file_size = 0;
 
             RemoteClient *baseclient = new BaseClient();
             baseclient->Connect(host, "", "");

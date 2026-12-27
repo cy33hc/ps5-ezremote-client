@@ -334,7 +334,7 @@ namespace ZipUtil
     /*
      * Extract a regular file.
      */
-    static void extract_file(struct archive *a, struct archive_entry *e, const std::string &path)
+    static int extract_file(struct archive *a, struct archive_entry *e, const std::string &path)
     {
         struct stat sb;
         int fd;
@@ -354,30 +354,35 @@ namespace ZipUtil
             if (symlink(linkname, path.c_str()) != 0)
             {
                 sprintf(status_message, "error symlink('%s')", path.c_str());
-                return;
+                return 0;
             }
 
             /* set access and modification time */
-            return;
+            return 1;
         }
 
         const uint64_t total_size = archive_entry_size(e);
         if ((fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0777)) < 0)
         {
             sprintf(status_message, "error open('%s')", path.c_str());
-            return;
+            return 0;
         }
 
-        extract2fd(a, path, fd);
+        int ok = extract2fd(a, path, fd);
 
         /* set access and modification time */
         if (close(fd) != 0)
-        {
-            return;
-        }
+            ok = 0;
+
+        // Remove a partial file on a failed extraction, unless this was a
+        // user cancel (which keeps what was written).
+        if (!ok && !Activities::Stopped())
+            unlink(path.c_str());
+
+        return ok;
     }
 
-    static void extract(struct archive *a, struct archive_entry *e, const std::string &base_dir)
+    static int extract(struct archive *a, struct archive_entry *e, const std::string &base_dir)
     {
         char *pathname, *realpathname;
         mode_t filetype;
@@ -386,7 +391,7 @@ namespace ZipUtil
         if ((pathname = pathdup(original_name)) == NULL)
         {
             archive_read_data_skip(a);
-            return;
+            return 1;
         }
         filetype = archive_entry_filetype(e);
 
@@ -397,7 +402,7 @@ namespace ZipUtil
         {
             archive_read_data_skip(a);
             free(pathname);
-            return;
+            return 1;
         }
 
         /* I don't think this can happen in a zipfile.. */
@@ -405,26 +410,28 @@ namespace ZipUtil
         {
             archive_read_data_skip(a);
             free(pathname);
-            return;
+            return 1;
         }
 
         realpathname = pathcat(base_dir.c_str(), pathname);
 
+        int ok = 1;
         if (S_ISDIR(filetype) || original_name[strlen(original_name)-1] == '/')
             extract_dir(a, e, realpathname);
         else
         {
             snprintf(activity_message, 255, "%s: %s", lang_strings[STR_EXTRACTING], pathname);
-            
+
             /* ensure that parent directory exists */
             FS::MkDirs(realpathname, true);
 
             Activities::Item(activity_current_id, pathname);
-            extract_file(a, e, realpathname);
+            ok = extract_file(a, e, realpathname);
         }
 
         free(realpathname);
         free(pathname);
+        return ok;
     }
 
     /*
@@ -542,32 +549,58 @@ namespace ZipUtil
         return request;
     }
 
+    static bool is_password_error(struct archive *a)
+    {
+        const char *err = archive_error_string(a);
+        if (err == NULL)
+            return false;
+        return strstr(err, "passphrase") != NULL || strstr(err, "Passphrase") != NULL;
+    }
+
+    static int password_error_result(bool have_password)
+    {
+        return have_password ? EXTRACT_RESULT_BAD_PASSWORD : EXTRACT_RESULT_PASSWORD_REQUIRED;
+    }
+
     /*
      * Main loop: open the zipfile, iterate over its contents and decide what
      * to do with each entry.
      */
-    int Extract(const DirEntry &file, const std::string &basepath, RemoteClient *client)
+    int Extract(const DirEntry &file, const std::string &basepath, RemoteClient *client, const char *password_arg, bool allow_passphrase_prompt)
     {
         struct archive *a;
         struct archive_entry *e;
         RemoteArchiveData *client_data = nullptr;
         int ret;
         uintmax_t total_size, file_count, error_count;
+        bool have_password = password_arg != nullptr && password_arg[0] != '\0';
 
         if ((a = archive_read_new()) == NULL)
+        {
             sprintf(status_message, "%s", "archive_read_new failed");
+            return EXTRACT_RESULT_FAILED;
+        }
 
         archive_read_support_format_all(a);
         archive_read_support_filter_all(a);
-        archive_read_set_passphrase_callback(a, NULL, &passphrase_callback);
+        if (have_password)
+            archive_read_add_passphrase(a, password_arg);
+        else if (allow_passphrase_prompt)
+            archive_read_set_passphrase_callback(a, NULL, &passphrase_callback);
 
         if (client == nullptr)
         {
             ret = archive_read_open_filename(a, file.path, ARCHIVE_TRANSFER_SIZE);
             if (ret < ARCHIVE_OK)
             {
+                if (is_password_error(a))
+                {
+                    archive_read_free(a);
+                    return password_error_result(have_password);
+                }
                 sprintf(status_message, "%s", "archive_read_open_filename failed");
-                return 0;
+                archive_read_free(a);
+                return EXTRACT_RESULT_FAILED;
             }
         }
         else
@@ -576,21 +609,32 @@ namespace ZipUtil
             if (client_data == nullptr)
             {
                 sprintf(status_message, "%s", "archive_read_open_filename failed");
-                return 0;
+                archive_read_free(a);
+                return EXTRACT_RESULT_FAILED;
             }
 
             ret = archive_read_set_seek_callback(a, SeekRemoteArchive);
             if (ret < ARCHIVE_OK)
             {
                 sprintf(status_message, "archive_read_set_seek_callback failed - %s", archive_error_string(a));
-                return 0;
+                /* The archive was never opened, so its close callback will not
+                 * release the client data. */
+                free(client_data);
+                archive_read_free(a);
+                return EXTRACT_RESULT_FAILED;
             }
 
             ret = archive_read_open2(a, client_data, NULL, ReadRemoteArchive, SkipRemoteArchive, CloseRemoteArchive);
             if (ret < ARCHIVE_OK)
             {
+                if (is_password_error(a))
+                {
+                    archive_read_free(a);
+                    return password_error_result(have_password);
+                }
                 sprintf(status_message, "%s", "archive_read_open failed");
-                return 0;
+                archive_read_free(a);
+                return EXTRACT_RESULT_FAILED;
             }
         }
 
@@ -609,15 +653,37 @@ namespace ZipUtil
 
             if (ret < ARCHIVE_OK)
             {
+                if (is_password_error(a))
+                {
+                    archive_read_free(a);
+                    return password_error_result(have_password);
+                }
                 sprintf(status_message, "%s", "archive_read_next_header failed");
                 archive_read_free(a);
-                return 0;
+                return EXTRACT_RESULT_FAILED;
             }
 
             if (ret == ARCHIVE_EOF)
                 break;
 
-            extract(a, e, basepath);
+            if (!have_password && !allow_passphrase_prompt && archive_entry_is_encrypted(e))
+            {
+                archive_read_free(a);
+                return EXTRACT_RESULT_PASSWORD_REQUIRED;
+            }
+
+            if (!extract(a, e, basepath))
+            {
+                if (Activities::Stopped())
+                    break;
+                if (is_password_error(a))
+                {
+                    archive_read_free(a);
+                    return password_error_result(have_password);
+                }
+                archive_read_free(a);
+                return EXTRACT_RESULT_FAILED;
+            }
 
             if (client == nullptr && archive_total > 0)
                 Activities::ProgressCurrent((uint64_t) archive_filter_bytes(a, 0), archive_total);
@@ -625,7 +691,7 @@ namespace ZipUtil
 
         archive_read_free(a);
 
-        return 1;
+        return EXTRACT_RESULT_OK;
     }
 
     ArchiveEntry *GetPackageEntry(const std::string &zip_file, RemoteClient *client)

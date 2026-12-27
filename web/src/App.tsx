@@ -50,7 +50,9 @@ interface PromptState {
   label: string;
   initial: string;
   confirmLabel: string;
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string, password: string) => void;
+  inputType?: "text" | "password";
+  passwordLabel?: string;
 }
 
 interface ConfirmState {
@@ -571,6 +573,54 @@ export default function App() {
     });
   };
 
+  const extractLocalArchive = (entry: DirEntry, folder: string, password?: string) => {
+    void run("Extracting…", async () => {
+      try {
+        await api.extract(joinPath(path, entry.name), path, folder, password);
+        notify(tp("Extracted to {folder}", { folder }), "success");
+      } catch (error) {
+        if (error instanceof api.ApiError && (error.code === "password_required" || error.code === "bad_password")) {
+          setPromptState({
+            title: error.code === "bad_password" ? "Incorrect password" : "Password required",
+            label: "Password",
+            initial: "",
+            confirmLabel: "Extract",
+            inputType: "password",
+            onSubmit: (value) => {
+              if (value) extractLocalArchive(entry, folder, value);
+            },
+          });
+          return;
+        }
+        throw error;
+      }
+    });
+  };
+
+  const extractRemoteArchive = (site: string, entry: DirEntry, folder: string, password?: string) => {
+    void run("Extracting…", async () => {
+      try {
+        await api.extractRemote(site, joinPath(remotePath, entry.name), path, folder, password);
+        notify(tp("Extracted to {folder}", { folder }), "success");
+      } catch (error) {
+        if (error instanceof api.ApiError && (error.code === "password_required" || error.code === "bad_password")) {
+          setPromptState({
+            title: error.code === "bad_password" ? "Incorrect password" : "Password required",
+            label: "Password",
+            initial: "",
+            confirmLabel: "Extract",
+            inputType: "password",
+            onSubmit: (value) => {
+              if (value) extractRemoteArchive(site, entry, folder, value);
+            },
+          });
+          return;
+        }
+        throw error;
+      }
+    });
+  };
+
   const extractSelection = () => {
     if (localSelected.length !== 1 || !isArchive(localSelected[0].name)) {
       notify("Select one .zip, .rar or .7z archive to extract", "error");
@@ -582,13 +632,11 @@ export default function App() {
       label: "Destination folder",
       initial: entry.name.replace(/\.[^.]+$/, ""),
       confirmLabel: "Extract",
-      onSubmit: (value) => {
+      passwordLabel: "Password",
+      onSubmit: (value, password) => {
         const folder = value.trim();
         if (!folder) return;
-        void run("Extracting…", async () => {
-          await api.extract(joinPath(path, entry.name), path, folder);
-          notify(tp("Extracted to {folder}", { folder }), "success");
-        });
+        extractLocalArchive(entry, folder, password.length > 0 ? password : undefined);
       },
     });
   };
@@ -1289,18 +1337,17 @@ export default function App() {
 
   const remoteExtract = (entry: DirEntry) => {
     if (!serverInfo) return;
+    const site = serverInfo.active;
     setPromptState({
       title: "Extract remote archive",
       label: "Destination folder (local)",
       initial: entry.name.replace(/\.[^.]+$/, ""),
       confirmLabel: "Extract",
-      onSubmit: (value) => {
+      passwordLabel: "Password",
+      onSubmit: (value, password) => {
         const folder = value.trim();
         if (!folder) return;
-        void run("Extracting…", async () => {
-          await api.extractRemote(serverInfo.active, joinPath(remotePath, entry.name), path, folder);
-          notify(tp("Extracted to {folder}", { folder }), "success");
-        });
+        extractRemoteArchive(site, entry, folder, password.length > 0 ? password : undefined);
       },
     });
   };
@@ -2652,11 +2699,12 @@ function LoginScreen({ onSuccess }: { onSuccess: () => void }) {
 
 function PromptDialog({ state, onClose }: { state: PromptState; onClose: () => void }) {
   const [value, setValue] = useState(state.initial);
+  const [password, setPassword] = useState("");
   const canSubmit = value.trim().length > 0;
   const submit = () => {
     if (!canSubmit) return;
     onClose();
-    state.onSubmit(value);
+    state.onSubmit(value, password);
   };
 
   return (
@@ -2682,6 +2730,8 @@ function PromptDialog({ state, onClose }: { state: PromptState; onClose: () => v
       <label className="block text-xs font-medium text-mist-500">{state.label}</label>
       <input
         autoFocus
+        type={state.inputType ?? "text"}
+        autoComplete="off"
         value={value}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
@@ -2689,6 +2739,21 @@ function PromptDialog({ state, onClose }: { state: PromptState; onClose: () => v
         }}
         className="input mt-1.5"
       />
+      {state.passwordLabel ? (
+        <>
+          <label className="mt-3 block text-xs font-medium text-mist-500">{state.passwordLabel}</label>
+          <input
+            type="password"
+            autoComplete="off"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") submit();
+            }}
+            className="input mt-1.5"
+          />
+        </>
+      ) : null}
     </Modal>
   );
 }

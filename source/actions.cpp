@@ -2509,8 +2509,8 @@ namespace Actions
             Activities::Item(activity.id, it->name);
             if (!it->isDir)
             {
-                int ret = ZipUtil::Extract(*it, target.c_str());
-                if (ret == 0 && !Activities::Stopped())
+                int ret = ZipUtil::Extract(*it, target.c_str(), nullptr, nullptr, true);
+                if (ret != ZipUtil::EXTRACT_RESULT_OK && !Activities::Stopped())
                 {
                     sprintf(status_message, "%s %s", lang_strings[STR_FAILED_TO_EXTRACT], it->name);
                     usleep(100000);
@@ -2561,9 +2561,9 @@ namespace Actions
                 if (!it->isDir)
                 {
                     Activities::Item(activity.id, it->name);
-                    int ret = ZipUtil::Extract(*it, target.c_str(), client);
+                    int ret = ZipUtil::Extract(*it, target.c_str(), client, nullptr, true);
                     Activities::Item(activity.id, it->name);
-                    if (ret == 0 && !Activities::Stopped())
+                    if (ret != ZipUtil::EXTRACT_RESULT_OK && !Activities::Stopped())
                     {
                         sprintf(status_message, "%s %s", lang_strings[STR_FAILED_TO_EXTRACT], it->name);
                         usleep(100000);

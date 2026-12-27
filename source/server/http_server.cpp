@@ -186,6 +186,14 @@ namespace HttpServer
         return;
     }
 
+    void failed_code(Response &res, const std::string &msg, const std::string &code)
+    {
+        res.status = 200;
+        std::string body = "{ \"result\": { \"success\": false, \"error\": \"" + msg + "\", \"code\": \"" + code + "\" } }";
+        res.set_content(body, "application/json");
+        return;
+    }
+
     void success(Response &res)
     {
         res.status = 200;
@@ -3437,6 +3445,7 @@ namespace HttpServer
             const char *item = nullptr;
             const char *destination = nullptr;
             const char *folderName = nullptr;
+            const char *password = nullptr;
             std::string site = last_site;
 
             if (jobj != nullptr)
@@ -3444,6 +3453,9 @@ namespace HttpServer
                 item = json_object_get_string(json_object_object_get(jobj, "item"));
                 destination = json_object_get_string(json_object_object_get(jobj, "destination"));
                 folderName = json_object_get_string(json_object_object_get(jobj, "folderName"));
+                json_object *password_obj = json_object_object_get(jobj, "password");
+                if (password_obj != nullptr && json_object_is_type(password_obj, json_type_string))
+                    password = json_object_get_string(password_obj);
                 site = ResolveSite(json_object_get_string(json_object_object_get(jobj, "site")));
 
                 if (item == nullptr || destination == nullptr || folderName == nullptr)
@@ -3483,17 +3495,27 @@ namespace HttpServer
             }
 
             FS::MkDirs(extract_folder);
-            int ret = ZipUtil::Extract(entry, extract_folder, held.get());
+            int ret = ZipUtil::Extract(entry, extract_folder, held.get(), password);
 
-            if (ret == 0)
+            if (ret == ZipUtil::EXTRACT_RESULT_PASSWORD_REQUIRED)
             {
-                activity.fail("Failed to extract file");
-                failed(res, 200, "Failed to extract file");
+                activity.fail("Password required");
+                failed_code(res, "Password required", "password_required");
             }
-            else if (ret == -1)
+            else if (ret == ZipUtil::EXTRACT_RESULT_BAD_PASSWORD)
+            {
+                activity.fail("Incorrect password");
+                failed_code(res, "Incorrect password", "bad_password");
+            }
+            else if (ret == ZipUtil::EXTRACT_RESULT_UNSUPPORTED)
             {
                 activity.fail("Unsupported compressed file format");
                 failed(res, 200, "Unsupported compressed file format");
+            }
+            else if (ret == ZipUtil::EXTRACT_RESULT_FAILED)
+            {
+                activity.fail("Failed to extract file");
+                failed(res, 200, "Failed to extract file");
             }
             else
                 success(res);
@@ -3806,6 +3828,7 @@ namespace HttpServer
             const char* item;
             const char* destination;
             const char* folderName;
+            const char* password = nullptr;
             
             json_object *jobj = json_tokener_parse(req.body.c_str());
             JsonObjectRef jobj_ref(jobj);
@@ -3814,6 +3837,9 @@ namespace HttpServer
                 item = json_object_get_string(json_object_object_get(jobj, "item"));
                 destination = json_object_get_string(json_object_object_get(jobj, "destination"));
                 folderName = json_object_get_string(json_object_object_get(jobj, "folderName"));
+                json_object *password_obj = json_object_object_get(jobj, "password");
+                if (password_obj != nullptr && json_object_is_type(password_obj, json_type_string))
+                    password = json_object_get_string(password_obj);
 
                 if (item == nullptr || destination == nullptr || folderName == nullptr)
                 {
@@ -3839,21 +3865,25 @@ namespace HttpServer
                 Activities::Guard activity(ACTIVITY_EXTRACT, std::string("Extracting ") + item, ACTIVITY_WEB);
                 Activities::Item(activity.id, extract_zip_folder);
                 FS::MkDirs(extract_zip_folder);
-                ret = ZipUtil::Extract(entry, extract_zip_folder);
+                ret = ZipUtil::Extract(entry, extract_zip_folder, nullptr, password);
 
-                if (ret == 0 && !Activities::Stopped())
+                if (ret == ZipUtil::EXTRACT_RESULT_PASSWORD_REQUIRED)
+                    activity.fail("Password required");
+                else if (ret == ZipUtil::EXTRACT_RESULT_BAD_PASSWORD)
+                    activity.fail("Incorrect password");
+                else if (ret == ZipUtil::EXTRACT_RESULT_FAILED && !Activities::Stopped())
                     activity.fail("Failed to extract file");
-                else if (ret == -1)
+                else if (ret == ZipUtil::EXTRACT_RESULT_UNSUPPORTED)
                     activity.fail("Unsupported compressed file format");
             }
-            // A cancelled extraction keeps the files written so far and is not
-            // reported as an error.
-            if (ret == 0 && Activities::Stopped())
-                success(res);
-            else if (ret == 0)
-                failed(res, 200, "Failed to extract file");
-            else if (ret == -1)
+            if (ret == ZipUtil::EXTRACT_RESULT_PASSWORD_REQUIRED)
+                failed_code(res, "Password required", "password_required");
+            else if (ret == ZipUtil::EXTRACT_RESULT_BAD_PASSWORD)
+                failed_code(res, "Incorrect password", "bad_password");
+            else if (ret == ZipUtil::EXTRACT_RESULT_UNSUPPORTED)
                 failed(res, 200, "Unsupported compressed file format");
+            else if (ret == ZipUtil::EXTRACT_RESULT_FAILED)
+                failed(res, 200, "Failed to extract file");
             else
                 success(res); });
 

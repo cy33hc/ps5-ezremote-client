@@ -138,6 +138,11 @@ int BaseClient::Connect(const std::string &url, const std::string &username, con
         this->base_path = url.substr(root_pos);
     }
 
+    // Default the referer to the connected server's origin unless the caller
+    // has already set one explicitly.
+    if (this->referer.empty())
+        this->referer = this->host_url;
+
     client = new CHTTPClient([](const std::string& log){});
     if (!username.empty())
     {
@@ -147,6 +152,7 @@ int BaseClient::Connect(const std::string &url, const std::string &username, con
     client->SetCertificateFile(CACERT_FILE);
     client->SetSocketOptFnCallback(SocketOptCallback);
     client->SetBufferSize(1048576L);
+    client->SetReferer(this->referer);
 
     if (!send_ping)
         this->connected = true;

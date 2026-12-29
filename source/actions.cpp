@@ -2660,6 +2660,8 @@ namespace Actions
         sprintf(filename, "%s/%lu.pkg", temp_folder, prev_tick);
 
         std::string full_url = std::string(install_pkg_url.url);
+        std::string referer;
+
         FileHost *filehost = FileHost::getFileHost(full_url, install_pkg_url.enable_alldebrid, install_pkg_url.enable_realdebrid);
         if (!filehost->IsValidUrl())
         {
@@ -2667,6 +2669,7 @@ namespace Actions
             return NULL;
         }
         full_url = filehost->GetDownloadUrl();
+        referer = filehost->GetReferer();
         delete(filehost);
 
         if (full_url.empty())
@@ -2680,6 +2683,7 @@ namespace Actions
         std::string path = full_url.substr(path_pos);
 
         BaseClient tmp_client;
+        tmp_client.SetReferer(referer);
         tmp_client.Connect(host.c_str(), install_pkg_url.username, install_pkg_url.password);
 
         sprintf(activity_message, "%s URL to %s", lang_strings[STR_DOWNLOADING], filename);

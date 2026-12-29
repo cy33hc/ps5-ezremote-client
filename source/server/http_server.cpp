@@ -4430,6 +4430,7 @@ namespace HttpServer
         svr->Post("/__local__/install_url", [&](const Request &req, Response &res)
         {
             std::string url;
+            std::string referer;
             const char *url_param;
             bool use_alldebrid = false;
             bool use_realdebrid = false;
@@ -4491,6 +4492,7 @@ namespace HttpServer
             Activities::Item(activity.id, filehost->GetUrl());
 
             std::string download_url = filehost->GetDownloadUrl();
+            referer = filehost->GetReferer();
             if (download_url.empty())
             {
                 delete(filehost);
@@ -4518,6 +4520,7 @@ namespace HttpServer
             uint64_t file_size = 0;
 
             BaseClient *baseclient = new BaseClient();
+            baseclient->SetReferer(referer);
             baseclient->Connect(host, "", "");
             
             if (!baseclient->FileExists(path))
@@ -4560,7 +4563,7 @@ namespace HttpServer
                 {
                     std::string title = INSTALLER::GetRemotePkgTitle(baseclient, path, &header);
                     std::string bg_url;
-                    if (INSTALLER::StoreFileHostBgData(hash, host, path, file_size).empty())
+                    if (INSTALLER::StoreFileHostBgData(hash, host, path, file_size, referer).empty())
                     {
                         activity.fail("Could not save host data for background install");
                         failed(res, 200, "Could not save host data for background install");
@@ -4589,6 +4592,7 @@ namespace HttpServer
                     // second connection answers the installer's out-of-order
                     // reads (the CNT/SC region at the end of the package).
                     BaseClient *range_client = new BaseClient();
+                    range_client->SetReferer(referer);
                     if (!range_client->Connect(host, "", ""))
                     {
                         delete range_client;
@@ -4656,6 +4660,7 @@ namespace HttpServer
         svr->Post("/__local__/download_url", [&](const Request &req, Response &res)
         {
             std::string url;
+            std::string referer;
             std::string dest;
             const char *url_param;
             const char *dest_param;
@@ -4706,6 +4711,7 @@ namespace HttpServer
             }
 
             std::string download_url = filehost->GetDownloadUrl();
+            referer = filehost->GetReferer();
             if (download_url.empty())
             {
                 delete filehost;
@@ -4730,22 +4736,31 @@ namespace HttpServer
 			std::string path = download_url.substr(root_pos);
             uint64_t file_size = 0;
 
-            RemoteClient *baseclient = new BaseClient();
+            BaseClient *baseclient = new BaseClient();
+            baseclient->SetReferer(referer);
             baseclient->Connect(host, "", "");
-            baseclient->Size(path, &file_size);
+            bool size_ok = baseclient->Size(path, &file_size) && file_size > 0;
             delete baseclient;
+
+            if (!size_ok)
+            {
+                failed(res, 200, "Could not determine the file size from the download host");
+                return;
+            }
 
             uint64_t id = Util::GetTick();
             json_object *params = json_object_new_object();
             JsonObjectRef params_ref(params);
             json_object_object_add(params, "type", json_object_new_int(CLIENT_TYPE_FILEHOST));
             json_object_object_add(params, "url", json_object_new_string(host.c_str()));
+            json_object_object_add(params, "referer", json_object_new_string(referer.c_str()));
             json_object_object_add(params, "username", json_object_new_string(""));
             json_object_object_add(params, "password", json_object_new_string(""));
             json_object_object_add(params, "src_path", json_object_new_string(path.c_str()));
             json_object_object_add(params, "dest_path", json_object_new_string(dest_param));
             json_object_object_add(params, "size", json_object_new_uint64(file_size));
             json_object_object_add(params, "id", json_object_new_uint64(id));
+
             if (retries_obj != nullptr)
                 json_object_object_add(params, "retries", json_object_new_int(json_object_get_int(retries_obj)));
             if (threads_obj != nullptr)

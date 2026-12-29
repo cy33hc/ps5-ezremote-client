@@ -53,6 +53,7 @@ int GithubClient::Connect(const std::string &url, const std::string &username, c
     client->InitSession(true, CHTTPClient::SettingsFlag::NO_FLAGS);
     client->SetCertificateFile(CACERT_FILE);
     client->SetBufferSize(524288L);
+    client->SetReferer("https://github.com");
 
     m_client.Connect(this->m_download_url, "", "");
     m_client.SetClientPathEncoding(false);

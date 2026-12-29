@@ -23,9 +23,6 @@ public:
     int GetRange(const std::string &path, DataSink &sink, uint64_t size, uint64_t offset);
     int GetRange(void *fp, void *buffer, uint64_t size, uint64_t offset);
     int GetRange(void *fp, DataSink &sink, uint64_t size, uint64_t offset);
-    // Streams [offset, offset+size) through cb as it arrives, instead of
-    // buffering the range; the parallel downloader runs one of these per
-    // partition. Returns 1 when the whole range was delivered.
     int GetRangeStream(const std::string &path, void *ctx, uint64_t offset, uint64_t size, RangeStreamCallback cb);
     int Put(const std::string &inputfile, const std::string &path, uint64_t offset=0);
     int Rename(const std::string &src, const std::string &dst);
@@ -43,13 +40,20 @@ public:
     bool Ping();
     const char *LastResponse();
     int Quit();
-    // Aborts the transfer running on this connection; the progress callback
-    // returns non-zero, which makes libcurl unwind.
     void Cancel();
     bool IsCancelled() const { return cancelled_.load(std::memory_order_relaxed); }
     ClientType clientType();
     uint32_t SupportedActions();
     void SetClientPathEncoding(bool enabled);
+    void SetReferer(const std::string &referer)
+    {
+        this->referer = referer;
+        // Keep an already-connected client in sync, so the referer can be
+        // set before or after Connect.
+        if (client != nullptr)
+            client->SetReferer(referer);
+    }
+    std::string GetReferer() { return this->referer; }
     bool SupportsRange(const std::string &path);
     static std::string Escape(const std::string &url);
     static std::string UnEscape(const std::string &url);
@@ -68,6 +72,7 @@ protected:
     std::atomic<bool> cancelled_{false};
     std::string base_path;
     std::string host_url;
+    std::string referer;
     char response[512];
     bool connected = false;
     bool encode_path = true;
@@ -75,12 +80,7 @@ protected:
     bool range_supported = false;
 
 private:
-    // Sends a one-byte Range request and checks the Content-Range reply, so a
-    // server that ignores Range cannot corrupt a resumed .part file.
     bool RangeProbe(const std::string &path, uint64_t offset);
-    // Write callback of GetRangeStream: verifies the range once (the response
-    // headers arrive before the first body byte), then clips the stream to the
-    // requested range and forwards it. A short return aborts the transfer.
     static size_t RangeStreamWriteCallback(void *pCurlData, size_t usBlockCount, size_t usBlockSize, void *pUserData);
 };
 

@@ -7,15 +7,14 @@
 #include "config.h"
 #include "1fichier.h"
 
-#define VALIDATION_REGEX "https:\\/\\/1fichier\\.com\\/(.*)"
-
 FichierHost::FichierHost(const std::string &url) : FileHost(url)
 {
+    SetReferer(UrlOrigin(url));
 }
 
 bool FichierHost::IsValidUrl()
 {
-    std::regex regex(VALIDATION_REGEX);
+    std::regex regex(FICHIER_REGEX);
 
     if (std::regex_match(url, regex))
         return true;

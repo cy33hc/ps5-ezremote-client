@@ -7,15 +7,14 @@
 #include "config.h"
 #include "mediafire.h"
 
-#define VALIDATION_REGEX "https:\\/\\/www\\.mediafire\\.com\\/file\\/(.*)\\/(.*)\\/file"
-
 MediaFireHost::MediaFireHost(const std::string &url) : FileHost(url)
 {
+    SetReferer(UrlOrigin(url));
 }
 
 bool MediaFireHost::IsValidUrl()
 {
-    std::regex regex(VALIDATION_REGEX);
+    std::regex regex(MEDIAFIRE_REGEX);
 
     if (std::regex_match(url, regex))
         return true;

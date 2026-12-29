@@ -42,8 +42,10 @@ add_executable(ezremote_client.elf
   source/filehost/directhost.cpp
   source/filehost/filehost.cpp
   source/filehost/gdrive.cpp
+  source/filehost/hshop.cpp
   source/filehost/mediafire.cpp
   source/filehost/pixeldrain.cpp
+  source/filehost/vimm.cpp
   source/filehost/realdebrid.cpp
   source/http/httplib.cpp
   source/server/http_server.cpp
@@ -119,7 +121,7 @@ target_link_libraries(ezremote_client.elf
 )
 
 set(APPDIR "ezremote-client")
-set(APP_VERSION "2.27")
+set(APP_VERSION "2.26")
 
 add_custom_target(package
    DEPENDS ezremote-dpi.elf

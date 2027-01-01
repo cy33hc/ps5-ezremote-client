@@ -1594,9 +1594,9 @@ namespace HttpServer
                 if (!is_archive)
                 {
                     Activities::SetCancellable(false);
-                    bool installed = INSTALLER::InstallLocalPkg(item);
+                    int installed = INSTALLER::InstallLocalPkg(item);
                     Activities::SetCancellable(true);
-                    if (!installed)
+                    if (installed != 1)
                         failed_items += (std::string(item) + ",");
                     else
                         installed_count++;
@@ -2021,14 +2021,12 @@ namespace HttpServer
                 return;
             }
 
-            // Same decision as the console: RPI off downloads first, disk
-            // cache streams into the installer, otherwise the installer fetches
-            // through the proxy.
             if (size == 0)
                 held->Size(path, &size);
 
             pkg_header header;
             memset(&header, 0, sizeof(header));
+            INSTALLER::ReadRemotePkgHeader(held.get(), path, &header);
             int remote_install = Actions::InstallRemotePkgFile(&settings, held.get(), path, &header, size);
 
             if (remote_install == 0)
@@ -4539,7 +4537,7 @@ namespace HttpServer
 
             // An unresolved header (all zeroes) is not a reason to give up;
             // only a header that parsed to another magic is clearly not a pkg.
-            if (BE32(header.pkg_magic) == PKG_CNT_MAGIC || header.pkg_magic == 0)
+            if (BE32(header.pkg_magic) == PKG_CNT_MAGIC)
             {
                 if (!enable_rpi)
                 {

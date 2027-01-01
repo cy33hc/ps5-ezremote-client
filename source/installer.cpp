@@ -171,12 +171,14 @@ namespace INSTALLER
 		}
 		free(entry_table_data);
 
-		std::string title;
+		// Default to the pkg's content ID so the title is never empty when
+		// PARAM.SFO is missing or has no TITLE key; the SFO title overrides it.
+		std::string title = std::string((char *)header->pkg_content_id);
 		if (param_sfo_offset > 0 && param_sfo_size > 0)
 		{
 			param_sfo_data = malloc(param_sfo_size);
 			if (param_sfo_data == nullptr)
-				return "";
+				return title;
 			int ret = client->GetRange(path, param_sfo_data, param_sfo_size, param_sfo_offset);
 			if (ret)
 			{
@@ -468,10 +470,10 @@ namespace INSTALLER
 			.icon_url = ""
 		};
 
-		ret = InstallWithDirectPackageInstaller(bg_check_data->url);
+		ret = InstallWithDirectPackageInstaller(bg_check_data->url, bg_check_data->title);
 		if (ret != 0)
 		{
-			return 0;
+			goto finish;
 		}
 
 		SceAppInstallStatusInstalled progress_info;
@@ -543,7 +545,7 @@ namespace INSTALLER
 			.icon_url = ""
 		};
 
-		ret = InstallWithDirectPackageInstaller(url);
+		ret = InstallWithDirectPackageInstaller(url, display_title);
 		if (ret != 0)
 		{
 			return 0;
@@ -597,7 +599,8 @@ namespace INSTALLER
 		{
 			title = GetLocalPkgTitle(filepath, header);
 		}
-		else
+
+		if (title.empty())
 		{
 			title = filename;
 		}
@@ -610,7 +613,7 @@ namespace INSTALLER
 			.icon_url = ""
 		};
 
-		ret = InstallWithDirectPackageInstaller(filepath);
+		ret = InstallWithDirectPackageInstaller(filepath, title);
 		if (ret != 0)
 		{
 			goto err;
@@ -985,7 +988,7 @@ namespace INSTALLER
 				.icon_url = ""
 			};
 
-			ret = InstallWithDirectPackageInstaller(full_url);
+			ret = InstallWithDirectPackageInstaller(full_url, display_title);
 			if (ret)
 			{
 				ret = 0;
@@ -1181,7 +1184,7 @@ namespace INSTALLER
 				.icon_url = ""
 			};
 
-			ret = InstallWithDirectPackageInstaller(full_url);
+			ret = InstallWithDirectPackageInstaller(full_url, display_title);
 			if (ret)
 			{
 				ret = 0;
@@ -1386,7 +1389,7 @@ namespace INSTALLER
 		return 0;
 	}
 
-	int InstallWithDirectPackageInstaller(const std::string &url)
+	int InstallWithDirectPackageInstaller(const std::string &url, const std::string &content_name, const std::string &icon_url)
 	{
 		char buffer[256];
 		in_addr_t in_addr;
@@ -1432,7 +1435,18 @@ namespace INSTALLER
 			return -1;
 		}
 	
-		ret = send(sockfd, url.c_str(), url.length(), MSG_DONTWAIT);
+		// DPI expects 3 lines: url, content_name, icon_url.
+		// Strip CR/LF from content_name so a title containing them
+		// can't inject extra lines into the protocol.
+		std::string safe_name;
+		safe_name.reserve(content_name.length());
+		for (char c : content_name)
+		{
+			if (c != '\r' && c != '\n')
+				safe_name += c;
+		}
+		std::string message = url + "\r\n" + safe_name + "\r\n" + icon_url + "\r\n";
+		ret = send(sockfd, message.c_str(), message.length(), MSG_DONTWAIT);
 		if (ret < 0)
 		{
 			goto cleanup;

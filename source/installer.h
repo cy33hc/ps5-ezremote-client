@@ -227,7 +227,7 @@ namespace INSTALLER
     void CancelInstall(uint64_t activity_id);
     bool IsDirectPackageInstallerEnabled();
     int StartDirectPackageInstaller();
-    int InstallWithDirectPackageInstaller(const std::string &url);
+    int InstallWithDirectPackageInstaller(const std::string &url, const std::string &content_name = "", const std::string &icon_url = "");
     std::string EzRemoteServerVersion();
     int StartEzRemoteServer();
     std::string StoreBgInstallHostData(RemoteSettings *remote_settings, const std::string &path, uint64_t size);
